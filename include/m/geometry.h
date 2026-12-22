@@ -81,13 +81,42 @@ struct MRect {
         r.bottom += d;
         return r;
     }
+    // This rect grown by dx on the left and right and dy on the top and bottom.
+    MRect Inflate(int dx, int dy) const {
+        MRect r = *this;
+        r.left -= dx;
+        r.top -= dy;
+        r.right += dx;
+        r.bottom += dy;
+        return r;
+    }
+    // This rect moved by (dx, dy).
+    MRect Moved(int dx, int dy) const {
+        MRect r = *this;
+        r.left += dx;
+        r.top += dy;
+        r.right += dx;
+        r.bottom += dy;
+        return r;
+    }
     // This rect moved by p.
     MRect Moved(MPoint p) const {
+        int x = p.x, y = p.y;
         MRect r = *this;
-        r.left += p.x;
-        r.top += p.y;
-        r.right += p.x;
-        r.bottom += p.y;
+        r.left += x;
+        r.top += y;
+        r.right += x;
+        r.bottom += y;
+        return r;
+    }
+    // This rect with its top left moved to p.
+    MRect MovedTo(MPoint p) const {
+        int x = p.x, y = p.y;
+        MRect r = *this;
+        r.right += x - r.left;
+        r.bottom += y - r.top;
+        r.left = x;
+        r.top = y;
         return r;
     }
     // This rect moved by p.

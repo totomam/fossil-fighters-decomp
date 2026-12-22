@@ -47,20 +47,25 @@ MHeapBlock *MHeap::NewBlock() {
     return (MHeapBlock *)operator new[](mBlockSize);
 }
 
+static inline u32 MAlignUp(u32 v, u32 a) { return (v + a - 1) & ~(a - 1); }
+static inline u32 MAlignDown(u32 v, u32 a) { return ~(a - 1) & v; }
+
 MHeapBlock *MHeap::Alloc(u32 size, BOOL fromEnd, u32 align, u32 boundary, u32 boundaryCount, u32 limit) {
+    MHeapBlock **link;
+    MHeapBlock *best;
+    MHeapBlock *block;
+    MHeapBlock **bestLink;
     MScopedLock lock(&mMutex, TRUE);
     u32 bestAddr = 0;
-    MHeapBlock **bestLink = NULL;
-    MHeapBlock *best = NULL;
-    MHeapBlock **link = &mFree;
-    MHeapBlock *block;
+    bestLink = NULL;
     MHeapBlock *n;
+    best = NULL;
+    link = &mFree;
 
     for (block = mFree; block != NULL; block = block->next) {
+        u32 addr;
         u32 blockAddr = block->addr;
         u32 blockSize = block->size;
-        u32 addr;
-
         if (limit != 0) {
             u32 end = mBase + limit;
             if (blockAddr + blockSize > end) {
@@ -71,24 +76,24 @@ MHeapBlock *MHeap::Alloc(u32 size, BOOL fromEnd, u32 align, u32 boundary, u32 bo
             }
         }
         if (!fromEnd) {
-            addr = (blockAddr + align - 1) & ~(align - 1);
+            addr = MAlignUp(blockAddr, align);
             if (boundary != 0
-                && ((addr + size - 1) & ~(boundary - 1)) - (addr & ~(boundary - 1)) >= boundary * boundaryCount) {
-                addr = (blockAddr + boundary - 1) & ~(boundary - 1);
+                && MAlignDown(addr + size - 1, boundary) - (addr & ~(boundary - 1)) >= boundaryCount * boundary) {
+                addr = MAlignUp(blockAddr, boundary);
             }
         } else {
-            addr = (blockAddr + blockSize - size) & ~(align - 1);
+            addr = MAlignDown(blockAddr + blockSize - size, align);
             if (boundary != 0) {
                 u32 start = addr & ~(boundary - 1);
-                if (((addr + size - 1) & ~(boundary - 1)) - start >= boundary * boundaryCount) {
+                if (MAlignDown(addr + size - 1, boundary) - start >= boundaryCount * boundary) {
                     addr = start;
                 }
             }
         }
         if (addr >= blockAddr && blockAddr + blockSize >= addr + size) {
-            bestAddr = addr;
             best = block;
             bestLink = link;
+            bestAddr = addr;
             if (!fromEnd) {
                 break;
             }
@@ -154,15 +159,15 @@ void MHeap::Free(u32 addr, BOOL mustBeUsed) {
     MHeapBlock *prev;
     MHeapBlock *cur;
 
-    link = &mFallback;
+    prev = (MHeapBlock *)&mFallback;
     for (block = mFallback; block != NULL; block = block->next) {
         if (block->addr == addr) {
-            *link = block->next;
+            prev->next = block->next;
             delete[] (u8 *)block->addr;
             delete block;
             return;
         }
-        link = &block->next;
+        prev = block;
     }
     link = &mUsed;
     for (block = mUsed; block != NULL; block = block->next) {
@@ -178,8 +183,10 @@ void MHeap::Free(u32 addr, BOOL mustBeUsed) {
     prev = (MHeapBlock *)&mFree;
     for (cur = mFree; cur != NULL; cur = cur->next) {
         if (cur->addr > block->addr) {
-            BOOL mergePrev = cur != mFree && prev->addr + prev->size == block->addr;
-            BOOL mergeNext = block->addr + block->size == cur->addr;
+            u32 prevEnd;    // assigned in a comma expression so the compare reads (end, start) like the game
+            BOOL mergePrev = cur != mFree && (prevEnd = prev->addr + prev->size, prevEnd == block->addr);
+            u32 end = block->addr + block->size;
+            BOOL mergeNext = end == cur->addr;
 
             if (mergePrev && mergeNext) {
                 prev->size += cur->size + block->size;

@@ -44,7 +44,6 @@ CameraWipe::~CameraWipe() {
 extern u32 data_ov000_02197954[256];    // random fog values (0 to 127)
 
 // Wipes the main screen's window line by line, with a ragged edge; at the end it resets the window and exits.
-// NONMATCHING: the loops' counter and table cursor swap r5/r6.
 void CameraWipe::Idle() {
     if (mUnk88 == 0x1000 && (u32)(mMode - 2) <= 1) {
         DinoSoundPlaySe(0x387, 0);
@@ -60,13 +59,12 @@ void CameraWipe::Idle() {
     mOwner->mScreen->Show();
     mWindow->Clear();
     MRect rect;
-    int y;
     switch (mMode) {
     case 0:
         rect.left = 0;
-        for (y = 0; y < 192; y++) {
-            rect.bottom = y + 1;
+        for (int y = 0; y < 192; y++) {
             rect.top = y;
+            rect.bottom = y + 1;
             rect.right = 256 - (mUnk88 >> 12) + data_ov000_02197954[y];
             if (rect.right > 256) {
                 rect.right = 256;
@@ -79,9 +77,9 @@ void CameraWipe::Idle() {
         break;
     case 1:
         rect.right = 256;
-        for (y = 0; y < 192; y++) {
-            rect.bottom = y + 1;
+        for (int y = 0; y < 192; y++) {
             rect.top = y;
+            rect.bottom = y + 1;
             rect.left = (mUnk88 >> 12) - data_ov000_02197954[y];
             if (rect.left < 0) {
                 rect.left = 0;
@@ -94,9 +92,9 @@ void CameraWipe::Idle() {
         break;
     case 2:
         rect.left = 0;
-        for (y = 0; y < 192; y++) {
-            rect.bottom = y + 1;
+        for (int y = 0; y < 192; y++) {
             rect.top = y;
+            rect.bottom = y + 1;
             rect.right = (mUnk88 >> 12) - data_ov000_02197954[y];
             if (rect.right > 256) {
                 rect.right = 256;
@@ -109,9 +107,9 @@ void CameraWipe::Idle() {
         break;
     case 3:
         rect.right = 256;
-        for (y = 0; y < 192; y++) {
-            rect.bottom = y + 1;
+        for (int y = 0; y < 192; y++) {
             rect.top = y;
+            rect.bottom = y + 1;
             rect.left = 256 - (mUnk88 >> 12) + data_ov000_02197954[y];
             if (rect.left < 0) {
                 rect.left = 0;
@@ -149,7 +147,6 @@ M3DFadeTask::~M3DFadeTask() {
     }
 }
 
-// NONMATCHING: 89%, register choice (the game keeps the density in r0).
 // Steps the fog to the next density (starting from the table's), stopping at either end.
 void M3DFadeTask::Execute() {
     if (mUnk1C) {
@@ -164,16 +161,19 @@ void M3DFadeTask::Execute() {
             mUnk14 = -mUnk14;
         }
     }
+    u8 *table = data_ov000_02197934;
     int density = mUnk10 >> 12;
     mUnk10 += mUnk14;
     if (density > 127) {
-        Exit();
         density = 127;
-    } else if (density < 0) {
         Exit();
+    } else if (density < 0) {
         density = 0;
+        Exit();
     }
-    FillFogTable(density);
+    for (int i = 0; i < 32; i++) {
+        *table++ = density;
+    }
     G3X_SetFog(TRUE, 0, 0, 0);
     *(vu32 *)0x04000358 = 0x1F << 16;
     G3X_SetFogTable((const u32 *)data_ov000_02197934);

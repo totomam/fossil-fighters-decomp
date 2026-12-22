@@ -1,5 +1,7 @@
 // MMultiPlay: wireless play over the WM library, and the tasks that wrap its steps.
 
+#pragma ipa file
+
 #include "m/multi_play.h"
 #include "m/irq.h"
 #include "m/dma.h"
@@ -9,6 +11,7 @@
 #include "m/smart_oam.h"
 #include "nitro/pxi.h"
 #include <algorithm>
+#include <string.h>
 
 // (The game keeps these two together, addressed from one base.)
 static struct {
@@ -16,7 +19,7 @@ static struct {
     MMultiPlay *instance;
 } sMultiPlay;
 
-static const struct {
+struct MMultiPlayParams {
     u32 unk00;
     u32 maxSharedDataSize;
     const char *wirelessIconPath;
@@ -24,10 +27,21 @@ static const struct {
     u32 unk10;
     u32 unk14;
     const char *sendIconPath;
-} sParams = {
-    0, 0x200, "m2:/motion/mp_wireless_icon.bin", "m2:/motion/mp_link_white.bin", 0x200, 15,
-    "m2:/motion/mp_send_icon.bin",
 };
+// The TU's pool (left in the game's data: defined here, the file's ipa would fold the parameters into the code): the
+// parameters, {0, 0x200, "m2:/motion/mp_wireless_icon.bin", "m2:/motion/mp_link_white.bin", 0x200, 15,
+// "m2:/motion/mp_send_icon.bin"}, then the pointer-to-member constants the driver tasks copy their next steps from
+// (see menu.cpp).
+extern "C" struct {
+    MMultiPlayParams params;                                        // 0x00
+    u8 unk1C[0x24 - 0x1C];
+    void (MMultiPlayWirelessDriverStartTask::*WaitStartUp_24)();  // 0x24
+    void (MMultiPlayWirelessDriverStartTask::*StartUp_2C)();      // 0x2C
+    void (MMultiPlayWirelessDriverStopTask::*WaitTerminate_34)();  // 0x34
+    u8 unk3C[0x54 - 0x3C];
+    void (MMultiPlayWirelessDriverStopTask::*Terminate_54)();      // 0x54
+} data_020c4b0c;
+#define sParams (data_020c4b0c.params)
 
 // The icons' graphics, an archive image in the game's data (not reproduced here).
 extern "C" const u8 gMultiPlayIconArchive[];
@@ -129,6 +143,34 @@ MMultiPlay::~MMultiPlay() {
     delete[] mParentLifetime;
 }
 
+// (Takes the events and finds the child itself: that is what gives the child and the message the game's registers.)
+static inline void MMultiPlayNotifyChild(MMessageSubject *subject, MMultiPlayEvents *events, u32 i) {
+    MMultiPlayChildEvents *child = &events->mChildren[i];
+    if (child->connected) {
+        subject->Notify(new MMultiPlayChildConnectedMessage(i, child->ssid, child->macAddress));
+        child->connected = FALSE;
+    }
+    if (child->disconnected) {
+        subject->Notify(new MMultiPlayChildDisconnectedMessage(i));
+        child->disconnected = FALSE;
+    }
+}
+
+static inline void MMultiPlayNotifyParent(MMessageSubject *subject, u32 i, MMultiPlayParentEvents *parent) {
+    if (parent->found) {
+        subject->Notify(new MMultiPlayParentFoundMessage(i, parent->foundGameInfo, parent->bssid));
+        parent->found = FALSE;
+    }
+    if (parent->updated) {
+        subject->Notify(new MMultiPlayParentUpdatedMessage(i, parent->updatedGameInfo));
+        parent->updated = FALSE;
+    }
+    if (parent->lost) {
+        subject->Notify(new MMultiPlayParentLostMessage(i));
+        parent->lost = FALSE;
+    }
+}
+
 void MMultiPlay::Execute() {
     if (mTimeout != 0 && !mSynchronizing) {
         mTimeout--;
@@ -187,30 +229,10 @@ void MMultiPlay::Execute() {
                                                                     events->mAnotherGameBssid));
     }
     for (u32 i = 0; i < events->mMaxChildren; i++) {
-        MMultiPlayChildEvents *child = &events->mChildren[i];
-        if (child->connected) {
-            subject->Notify(new MMultiPlayChildConnectedMessage(i, child->ssid, child->macAddress));
-            child->connected = FALSE;
-        }
-        if (child->disconnected) {
-            subject->Notify(new MMultiPlayChildDisconnectedMessage(i));
-            child->disconnected = FALSE;
-        }
+        MMultiPlayNotifyChild(subject, events, i);
     }
     for (u32 i = 0; i < events->mMaxParents; i++) {
-        MMultiPlayParentEvents *parent = &events->mParents[i];
-        if (parent->found) {
-            subject->Notify(new MMultiPlayParentFoundMessage(i, parent->foundGameInfo, parent->bssid));
-            parent->found = FALSE;
-        }
-        if (parent->updated) {
-            subject->Notify(new MMultiPlayParentUpdatedMessage(i, parent->updatedGameInfo));
-            parent->updated = FALSE;
-        }
-        if (parent->lost) {
-            subject->Notify(new MMultiPlayParentLostMessage(i));
-            parent->lost = FALSE;
-        }
+        MMultiPlayNotifyParent(subject, i, &events->mParents[i]);
     }
     if (events->mFatalError) {
         events->mFatalError = FALSE;
@@ -1002,16 +1024,6 @@ void MMultiPlayLinkIcon::Execute() {
     MMultiPlayIcon::Execute();
 }
 
-// The TU's pooled pointer-to-member constants the driver tasks copy their next steps from (see menu.cpp).
-extern "C" struct {
-    u8 unk00[0x24];
-    void (MMultiPlayWirelessDriverStartTask::*WaitStartUp_24)();  // 0x24
-    void (MMultiPlayWirelessDriverStartTask::*StartUp_2C)();      // 0x2C
-    void (MMultiPlayWirelessDriverStopTask::*WaitTerminate_34)();  // 0x34
-    u8 unk3C[0x54 - 0x3C];
-    void (MMultiPlayWirelessDriverStopTask::*Terminate_54)();      // 0x54
-} data_020c4b0c;
-
 void MMultiPlayWirelessDriverStartTask::WaitStartUp() {
     if (mDone) {
         Exit();
@@ -1107,15 +1119,14 @@ void MMultiPlayMessageHub::SendToAll(MMessage *msg) {
     SendTo(0xFFFF, msg);
 }
 
-// Serializes msg and queues it for the consoles in mask. NONMATCHING: the game spills mask and msg (and keeps the
-// buffer in r7); so does the vector's range init, which goes through a char temporary on the stack.
+// Serializes msg and queues it for the consoles in mask.
 void MMultiPlayMessageHub::SendTo(u32 mask, MMessage *msg) {
     msg->AddRef();
     u32 size = msg->GetSize();
     u8 *buf = new u8[size];
     msg->Write(buf);
     MMultiPlayHubOutgoing out;
-    out.data = new std::vector<char>(std::__msl_move_iter<u8 *>(buf), std::__msl_move_iter<u8 *>(buf + size));
+    out.data = new std::vector<char>(buf, buf + size);
     out.mask = mask;
     mOutgoing.push_back(out);
     delete[] buf;
@@ -1128,6 +1139,126 @@ void MMultiPlayMessageHub::OnVSync() {
     }
 }
 
+// The game's std::copy of chars (a memmove).
+static inline char *MMultiPlayCopyChars(std::__vec_iterator<char> first, std::__vec_iterator<char> last, char *out) {
+    memmove(out, &*first, &*last - &*first);
+    return out + (&*last - &*first);
+}
+
+// Fills this frame's share of the send buffer: a message's header (its size and the consoles it's for) and then as
+// much of it as fits, going on to the next message while there's room.
+void MMultiPlayMessageHub::SendPending() {
+    if (mUnk26C != mConnectedAids) {
+        return;
+    }
+    char *out = (char *)mSendData;
+    u32 left = sMultiPlay.instance->GetSharedDataSize();
+    while (left >= 4) {
+        if (mSending == NULL) {
+            if (mOutgoing.size() == 0) {
+                break;
+            }
+            std::vector<MMultiPlayHubOutgoing>::iterator next = mOutgoing.begin();
+            mSending = next->data;
+            u16 mask = next->mask;
+            mOutgoing.erase(next);
+            struct {
+                u16 size;
+                u16 mask;
+            } header;
+            header.size = mSending->size();
+            header.mask = mask;
+            MI_CpuCopy8(&header, out, 4);
+            out += 4;
+            left -= 4;
+        } else {
+            u32 n = std::min(left, (u32)mSending->size());
+            MMultiPlayCopyChars(mSending->begin(), mSending->begin() + n, out);
+            out += n;
+            left -= n;
+            if (n == mSending->size()) {
+                delete mSending;
+                mSending = NULL;
+                if (!mUnk279) {
+                    break;
+                }
+            } else {
+                mSending->erase(mSending->begin(), mSending->begin() + n);
+            }
+        }
+    }
+    if (left != 0) {
+        *(u16 *)out = 0;
+    }
+}
+
+// (An inline of its own, given the end iterator: it puts the insert's temporaries below the copy's, as in the game.)
+static inline void MMultiPlayAppend(std::vector<char> *v, std::vector<char>::iterator pos, u8 *data, u32 n) {
+    v->insert(pos, data, data + n);
+}
+
+// Reads what each console shared this frame: message headers and pieces, put back together per console; a finished
+// message for this console is sent to the observers. Until everyone is in step, the shared data is only compared
+// with what this console sends.
+void MMultiPlayMessageHub::ReceivePending() {
+    u32 index = 0;
+    for (u32 aid = 0; aid < mMaxPlayers; aid++) {
+        u32 bit = 1 << aid;
+        if (!(mConnectedAids & bit)) {
+            continue;
+        }
+        u32 i = index++;
+        u8 *data = (u8 *)WM_GetSharedDataAddress(sMultiPlay.instance->mDataSharing[3].info, &mReceived, aid);
+        if (data == NULL) {
+            continue;
+        }
+        u32 left = sMultiPlay.instance->GetSharedDataSize();
+        if (mConnectedAids != mUnk26C) {
+            if (memcmp(data, mSendData, left) == 0) {
+                mUnk26C |= bit;
+            }
+            continue;
+        }
+        if (left == 0) {
+            continue;
+        }
+        do {
+            if (mIncoming[i].unk8 == 0) {
+                if (!mUnk279 && left != sMultiPlay.instance->GetSharedDataSize()) {
+                    break;
+                }
+                struct {
+                    u16 size;
+                    u16 mask;
+                } header;
+                MI_CpuCopy8(data, &header, 4);
+                if (header.size == 0) {
+                    break;
+                }
+                mIncoming[i].unk8 = header.size;
+                mIncoming[i].unk4 = header.mask;
+                mIncoming[i].data->clear();
+                mIncoming[i].data->reserve(header.size);
+                data += 4;
+                left -= 4;
+            } else {
+                u32 n = std::min(mIncoming[i].unk8, left);
+                std::vector<char> *v = mIncoming[i].data;
+                MMultiPlayAppend(v, v->end(), data, n);
+                mIncoming[i].unk8 -= n;
+                data += n;
+                left -= n;
+                if (mIncoming[i].unk8 == 0 && (mIncoming[i].unk4 & (1 << mSelf))) {
+                    char *buf = new char[mIncoming[i].data->size()];
+                    MMultiPlayCopyChars(mIncoming[i].data->begin(), mIncoming[i].data->end(), buf);
+                    Notify(CreateMessage(buf));
+                    delete[] buf;
+                }
+            }
+        } while (left != 0);
+    }
+}
+
 void MMultiPlayMessageHub::Execute() {
     if (!sMultiPlay.instance->IsFailed() && mRunning) {
         SendPending();
@@ -1137,5 +1268,13 @@ void MMultiPlayMessageHub::Execute() {
 
 #pragma auto_inline off
 // Vector instances the game emits in this file (made explicitly until the hub's send code is decompiled).
+// (reallocate_copy_trivial first and on its own: the game's copy has no common subexpressions eliminated.)
+#pragma opt_common_subs off
+template void std::__vec_deleter<char, std::allocator<char> >::reallocate_copy_trivial(size_t n);
+#pragma opt_common_subs reset
 template class std::__vec_deleter<char, std::allocator<char> >;
+template void std::__vec_deleter<MMultiPlayHubIncoming, std::allocator<MMultiPlayHubIncoming> >::sub_push_back(
+    const MMultiPlayHubIncoming &x, Metrowerks::int2type<true>);
+template std::__vec_deleter<MMultiPlayHubIncoming, std::allocator<MMultiPlayHubIncoming> >::~__vec_deleter();
 template class std::__vec_deleter<MMultiPlayHubOutgoing, std::allocator<MMultiPlayHubOutgoing> >;
+template std::__vec_deleter<MMultiPlayHubIncoming, std::allocator<MMultiPlayHubIncoming> &>::~__vec_deleter();

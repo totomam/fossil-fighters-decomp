@@ -183,38 +183,67 @@ void MDisplay::SetBg0Is3D(BOOL on) {
 }
 
 // Sets the BG mode and moves the layers' visibility (and their blend and window settings) between BG numbers.
-// NONMATCHING: the game keeps the count in its argument slot (and the two bits swap registers).
-void MDisplay::SetBgMode(int mode, const int *from, const int *to, int count) {
+void MDisplay::SetBgMode(int mode, const int *from, const int *to, u32 count) {
     u32 i;
-    u32 n = count;
+    u32 bitB, bitA;
 
     mDispCnt.bgMode = mode;
-    for (i = 0; i < n; i++) {
-        u32 bitA = 1 << (from[i] + 8);
-        u32 bitB = 1 << (to[i] + 8);
-        mDispCnt.raw = (mDispCnt.raw & ~(bitB | bitA)) | ((mDispCnt.raw & bitA) ? bitB : 0) |
-                       ((mDispCnt.raw & bitB) ? bitA : 0);
+    for (i = 0; i < count; i++) {
+        bitA = 1 << (from[i] + 8);
+        bitB = 1 << (to[i] + 8);
+        mDispCnt.raw = (mDispCnt.raw & ~(bitB | bitA)) | ((mDispCnt.raw & bitB) ? bitA : 0) |
+                       ((mDispCnt.raw & bitA) ? bitB : 0);
     }
-    mBlend->SwapPlanes(mode, from, to, n);
-    mWin->SwapPlanes(mode, from, to, n);
+    mBlend->SwapPlanes(mode, from, to, count);
+    mWin->SwapPlanes(mode, from, to, count);
 }
 
 void MDisplay::SetObjTileBoundary(int boundary) {
     mDispCnt.objTileBoundary = boundary;
 }
 
-// Keeps gCurrentDisplay per thread.
+// (Takes the iterator by value: the game leaves a dead copy of it on the stack.)
+static inline bool IsFound(MThreadDisplayMap::iterator it) {
+    return it != sThreadDisplays->end();
+}
+
+// (Objects with destructors stay on the stack: the game keeps two in-memory copies of the first lookup's result in
+// the top words, and an unused word at the bottom of the frame.)
+struct MThreadDisplayHolder {
+    MThreadDisplayMap::iterator it;
+    MThreadDisplayHolder() {}
+    ~MThreadDisplayHolder() {}
+};
+struct MFrameScope {
+    MFrameScope() {}
+    ~MFrameScope() {}
+};
+
+// Keeps gCurrentDisplay per thread. (The explicit iterator conversion keeps find's result in its own slot.)
 static void SwitchThreadDisplay(u32 from, u32 to) {
     if (sPrevSwitchThreadCallback != NULL) {
         sPrevSwitchThreadCallback((OSThread *) from, (OSThread *) to);
     }
-    MIrqLock lock;
-    MThreadDisplayMap::iterator it = sThreadDisplays->find(from);
-    if (it != sThreadDisplays->end()) {
-        it->second = gCurrentDisplay;
+    MThreadDisplayHolder found;
+    MFrameScope scope;
+    // (MIrqLock's steps written out: the game keeps the flag in a register, not in a lock object.)
+    u16 prev = REG_IME;
+    REG_IME = 0;
+    bool enabled = prev;
+    MThreadDisplayHolder cur;
+    cur.it = sThreadDisplays->find(from);
+    found.it = cur.it;
+    if (cur.it != sThreadDisplays->end()) {
+        cur.it->second = gCurrentDisplay;
     }
-    it = sThreadDisplays->find(to);
-    gCurrentDisplay = it != sThreadDisplays->end() ? (MDisplay *) it->second : NULL;
+    MThreadDisplayMap::iterator it2 = MThreadDisplayMap::iterator(sThreadDisplays->find(to));
+    if (IsFound(it2)) {
+        gCurrentDisplay = (MDisplay *) it2->second;
+    } else {
+        gCurrentDisplay = NULL;
+    }
+    prev = REG_IME;
+    REG_IME = enabled;
 }
 
 void InitThreadDisplays() {
@@ -256,16 +285,14 @@ extern MDisplayRegs data_0208b6ec;  // sub engine
 }
 
 MLcd::MLcd() : MLooperVSyncTask(FALSE, TRUE) {
-    u32 i;
-
     OS_InitMutex(&mMutex);
     mPowCnt = REG_POWCNT;
     mCapture.raw = 0;
     mSwapped = FALSE;
-    for (i = 0; i < 10; i++) {
+    for (u32 i = 0; i < 10; i++) {
         mBankUsed[i] = FALSE;
     }
-    for (i = 0; i < 10; i++) {
+    for (u32 i = 0; i < 10; i++) {
         mBankCnt[i].raw = 0;
     }
     mMain = new MDisplay(this, &data_0208b65c);

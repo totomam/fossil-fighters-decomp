@@ -19,15 +19,21 @@
 #include "game/dino_ui_revive_status_menu.h"
 #include "m/bg.h"
 #include "game/dino_resource.h"
+#include "game/dino_static_init.h"
+#include "game/dino_ui_order_select.h"
 #include "game/dino_sound.h"
 #include "m/picture.h"
 #include "m/seed_generator.h"
 #include "m/text_codec.h"
+#include "m/window.h"
 #include "m/lcd.h"
 #include "m/bright.h"
 #include "m/anime.h"
 #include "m/bg_new_task.h"
 #include "m/call_task.h"
+#include "m/ext_affine.h"
+#include "game/dino_common_window_message_box.h"
+#include "game/dino_creature_sort.h"
 #include <algorithm>
 
 #define PAD_BUTTON_A 0x0001
@@ -337,13 +343,13 @@ void DinoEventExecStartFellow::Transfer() {
     }
 }
 
-DinoEventExecStartWander::DinoEventExecStartWander(DinoEventLoop *event, u32 chara, u32 a, u32 b, u32 c, u32 d) {
+DinoEventExecStartWander::DinoEventExecStartWander(DinoEventLoop *event, u32 chara, u32 a, u32 b, MFx32 c, MFx32 d) {
     mEvent = event;
     mChara = chara;
     mArgs[0] = a;
     mArgs[1] = b;
-    mArgs[2] = c;
-    mArgs[3] = d;
+    mArgs[2] = c.v;
+    mArgs[3] = d.v;
 }
 
 void DinoEventExecStartWander::Transfer() {
@@ -361,9 +367,9 @@ void DinoEventExecStartWander::Transfer() {
     }
 }
 
-DinoEventExecStartPatrol::DinoEventExecStartPatrol(DinoEventLoop *event, u32 chara, u32 a, u32 b, u32 c,
+DinoEventExecStartPatrol::DinoEventExecStartPatrol(DinoEventLoop *event, u32 chara, u32 a, u32 b, MFx32 c,
                                                    const std::vector<u32> &route)
-    : mEvent(event), mChara(chara), mA(a), mB(b), mC(c), mRoute(route) {
+    : mEvent(event), mChara(chara), mA(a), mB(b), mC(c.v), mRoute(route) {
 }
 
 void DinoEventExecStartPatrol::Transfer() {
@@ -400,14 +406,15 @@ void DinoEventExecFinishFellow::Transfer() {
     }
 }
 
-DinoEventExecStartWatch::DinoEventExecStartWatch(DinoEventLoop *event, u32 chara, DinoCharaWatch watch) {
+DinoEventExecStartWatch::DinoEventExecStartWatch(DinoEventLoop *event, u32 chara, MFx32 a, MFx32 b, MFx32 c, MFx32 d,
+                                                 u32 e) {
     mEvent = event;
     mChara = chara;
-    mWatch.w[0] = watch.w[0];
-    mWatch.w[1] = watch.w[1];
-    mWatch.w[2] = watch.w[2];
-    mWatch.w[3] = watch.w[3];
-    mWatch.w[4] = watch.w[4];
+    mWatch.w[0] = a.v;
+    mWatch.w[1] = b.v;
+    mWatch.w[2] = c.v;
+    mWatch.w[3] = d.v;
+    mWatch.w[4] = e;
 }
 
 void DinoEventExecStartWatch::Transfer() {
@@ -640,6 +647,7 @@ void DinoEventExecDance::Idle() {
     serial->AddTail(exit);
 }
 
+M_EXTERN_OVERLAY(ov000);
 M_EXTERN_OVERLAY(ov002);
 M_EXTERN_OVERLAY(ov003);
 M_EXTERN_OVERLAY(ov004);
@@ -826,23 +834,33 @@ DinoEventExecShopSet::DinoEventExecShopSet(u32 shop) {
 }
 
 // Stocks the shop: its fixed entries, then random picks until it is full.
+// (Without strength reduction, as the shop menu's Restock: the fixed entries' loop is written out with its offset
+// counter the way the game's code steps it, the random picks index the entries by the counter.)
+#pragma opt_strength_reduction off
 void DinoEventExecShopSet::Transfer() {
     MResource<DinoShopData> shop = gDinoResource->LoadShop(mShop);
     gDinoBackup->SetUnk144(mShop);
     gDinoBackup->ClearUnk148();
-    for (u32 i = 0; i < shop.Get()->fixedCount; i++) {
-        const DinoShopData *data = shop.Get();
-        gDinoBackup->AddUnk148((const DinoEntrySource *) ((const u8 *) data + data->fixedOffset) + i);
+    u32 i = 0;
+    if (i < shop.Get()->fixedCount) {
+        u32 offset = i;
+        do {
+            const DinoShopData *data = shop.Get();
+            gDinoBackup->AddUnk148((const DinoEntrySource *) ((const u8 *) data + data->fixedOffset + offset));
+            offset += sizeof(DinoEntrySource);
+            i++;
+        } while (i < shop.Get()->fixedCount);
     }
     while (!gDinoBackup->IsUnk148Full()) {
+        DinoBackupEntry entry;
         MRandomRef random(gDinoResource->GetRandom());
         const DinoEntrySource *chosen;
         for (u32 i = 0; i < shop.Get()->randomCount; i++) {
-            const DinoShopData *data = shop.Get();
-            const DinoEntrySource *source = (const DinoEntrySource *) ((const u8 *) data + data->randomOffset) + i;
             BOOL unsold = TRUE;
-            for (int j = 0; j < 8; j++) {
-                DinoBackupEntry entry;
+            const DinoShopData *data = shop.Get();
+            int j;
+            const DinoEntrySource *source = (const DinoEntrySource *) ((const u8 *) data + data->randomOffset) + i;
+            for (j = 0; j < 8; j++) {
                 gDinoBackup->GetUnk148(j, &entry);
                 if (entry.id != 0 && entry.id == source->id) {
                     unsold = FALSE;
@@ -855,6 +873,7 @@ void DinoEventExecShopSet::Transfer() {
         gDinoBackup->AddUnk148(chosen);
     }
 }
+#pragma opt_strength_reduction reset
 
 DinoEventExecKasekiRockGet::DinoEventExecKasekiRockGet(DinoEventLoop *event, u32 flag, u32 id, u32 a, u32 b, u8 c)
     : MProcess(NULL) {
@@ -956,9 +975,12 @@ extern "C" const char data_020bff48[]; // ""
 
 extern "C" const u32 data_0208adac, data_0208adb0; // the help for the donation and money panels
 
+// The loop's field, through an inline (an inline-call argument is evaluated ahead of the others).
+static inline DinoField *DinoEventFieldOf(DinoEventLoop *event) { return event->GetField(); }
+
 // Asks with the text's lines as choices, in a menu or under a talk window's question, and keeps the answer in a local
 // variable.
-// NONMATCHING: the game gets the field (for a panel's frame) before the bottom display, and swaps r4/r5 for the window.
+// (The panels' field comes through an inline, so it is fetched before the bottom display, as in the game.)
 void DinoEventExecChoice::Idle() {
     switch (mStep++) {
     case 0:
@@ -982,11 +1004,11 @@ void DinoEventExecChoice::Idle() {
                                  std::string(gDinoResource->GetText(mUnk8C)));
             }
             if (mEvent->GetField()->mMoney) {
-                window->AddEntry((u32)gLcd->GetBottomDisplay(), mEvent->GetField()->mMoney->GetFrame(),
+                window->AddEntry((u32)gLcd->GetBottomDisplay(), DinoEventFieldOf(mEvent)->mMoney->GetFrame(),
                                  std::string(gDinoResource->GetText(data_0208adb0)));
             }
             if (mEvent->GetField()->mDonate) {
-                window->AddEntry((u32)gLcd->GetBottomDisplay(), mEvent->GetField()->mDonate->GetFrame(),
+                window->AddEntry((u32)gLcd->GetBottomDisplay(), DinoEventFieldOf(mEvent)->mDonate->GetFrame(),
                                  std::string(gDinoResource->GetText(data_0208adac)));
             }
             mSerial.AddTail(window);
@@ -1000,6 +1022,13 @@ void DinoEventExecChoice::Idle() {
     }
 }
 
+
+DinoEventExecChoice2::DinoEventExecChoice2(DinoEventLoop *event, u32 var, u32 text) : MProcess(NULL) {
+    mEvent = event;
+    mVar = var;
+    mText = text;
+    mStep = 0;
+}
 
 // Asks with a window of choices (the text's first line titles it) and keeps the answer in a local variable.
 // (The game calls vector<string>'s destructor out of line here; ours inlines it to the base's, same instructions.)
@@ -1071,7 +1100,6 @@ extern "C" const u32 data_0208aa0c, data_0208aa10, data_0208aa14, data_0208aa18,
 extern "C" const u32 data_0208b310[]; // the flags that put the masks on sale, in order
 
 // The shop's menu: what it offers depends on what is for sale.
-// NONMATCHING: the game zeroes masks before loading gDinoResource's address (scheduling).
 void DinoEventExecShopChoice::Idle() {
     switch (mStep++) {
     case 0: {
@@ -1083,7 +1111,7 @@ void DinoEventExecShopChoice::Idle() {
         menu->AddChoice(1, std::string(gDinoResource->GetText(text)), std::string(gDinoResource->GetText(text)));
         text = data_0208aa1c;
         menu->AddChoice(2, std::string(gDinoResource->GetText(text)), std::string(gDinoResource->GetText(text)));
-        BOOL masks = FALSE;
+        u8 masks = FALSE;
         int k = 0;
         MResource<DinoHeadMaskDefs> defs = gDinoResource->LoadHeadMaskDefs();
         for (u32 i = 1; i < gDinoResource->GetHeadMaskCount(); i++) {
@@ -1695,8 +1723,7 @@ DinoEventExecAppendCharaRegion::DinoEventExecAppendCharaRegion(DinoEventLoop *ev
     mEvent = event;
     mChara = chara;
     mMap = gDinoResource->GetRegionMapMatch(region);
-    DinoRegionCenter center = gDinoResource->GetRegionCenter(region);
-    mPos.Set(MFx32((int)center.unk00), MFx32((int)center.unk04));
+    mPos = RegionPos(gDinoResource->GetRegionCenter(region));
     mAngle = angle;
     mTarget = target;
 }
@@ -1723,7 +1750,8 @@ void DinoEventExecAppendCharaRegion::Execute() {
             DinoCharaState target;
             gDinoBackup->GetChara(mTarget, &target);
             if (target.map == mMap) {
-                MFx32Point d(target.x - mPos.x, target.y - mPos.y);
+                // (The state's x, y read as one point: the same temps as the field branch.)
+                MFx32Point d = *(MFx32Point *)&target.x - mPos;
                 mAngle = AngleOf(d);
             }
         }
@@ -1923,11 +1951,11 @@ void DinoEventExecCharaMoveOffset::Idle() {
     serial->AddTail(exit);
 }
 
-DinoEventExecCharaMoveVector::DinoEventExecCharaMoveVector(DinoEventLoop *event, u32 chara, u16 direction, u32 a, u32 b, u32 c, u8 d) : MProcess(NULL) {
+DinoEventExecCharaMoveVector::DinoEventExecCharaMoveVector(DinoEventLoop *event, u32 chara, u16 direction, MFx32 a, u32 b, u32 c, u8 d) : MProcess(NULL) {
     mEvent = event;
     mChara = chara;
     mDirection = direction;
-    mA.v = a;
+    mA = a;
     mB = b;
     mC = c;
     mD = d;
@@ -2095,6 +2123,58 @@ DinoEventExecShopChoice2::DinoEventExecShopChoice2(DinoEventLoop *event, u32 a, 
     mVar = var;
     mUnk84 = b;
     mStep = 0;
+}
+
+extern "C" const u32 data_0208b324[]; // the flags that put the masks on sale, in order
+
+// The shop's question under a talk window: what it offers depends on what is for sale.
+void DinoEventExecShopChoice2::Idle() {
+    switch (mStep++) {
+    case 0: {
+        MDisplayScope scope(gLcd->GetBottomDisplay());
+        mUnk8C = 0;
+        std::vector<DinoWindowChoice> choices;
+        DinoPlayerData player;
+        gDinoBackup->GetPlayer(&player, 0);
+        choices.push_back(DinoWindowChoice(1, std::string(gDinoResource->GetText(data_0208aa20))));
+        choices.push_back(DinoWindowChoice(2, std::string(gDinoResource->GetText(data_0208aa1c))));
+        u8 masks = FALSE;
+        int k = 0;
+        MResource<DinoHeadMaskDefs> defs = gDinoResource->LoadHeadMaskDefs();
+        for (u32 i = 1; i < gDinoResource->GetHeadMaskCount(); i++) {
+            const u8 *base = (const u8 *)defs.Get();
+            const DinoHeadMaskDef *def =
+                (const DinoHeadMaskDef *)(base + ((const u32 *)(base + ((const DinoHeadMaskDefs *)base)->tableOffset))[i]);
+            if (def->nameText != 0 && def->price != 0 && k < 5 && gDinoBackup->GetSystemFlag(data_0208b324[k++]) == TRUE &&
+                gDinoBackup->GetHeadMask(i) == 0) {
+                masks = TRUE;
+            }
+        }
+        if (masks) {
+            choices.push_back(DinoWindowChoice(3, std::string(gDinoResource->GetText(data_0208aa18))));
+        }
+        if (gDinoBackup->GetVarFlag(mVar)) {
+            choices.push_back(DinoWindowChoice(4, std::string(gDinoResource->GetText(data_0208aa14))));
+        }
+        if (gDinoBackup->GetSystemFlag(0x1F) == TRUE) {
+            choices.push_back(DinoWindowChoice(5, std::string(gDinoResource->GetText(data_0208aa10))));
+        }
+        choices.push_back(DinoWindowChoice(-2, std::string(gDinoResource->GetText(data_0208aa0c))));
+        DinoEventTalkWindow *window = new DinoEventTalkWindow(gCurrentDisplay, mEvent->GetTalkText(mUnk84),
+                                                              (int)mEvent->GetField()->GetOam(), 0);
+        window->SetChoices((u32)&mUnk8C, MPoint(0xFE, 0x8E), choices, 3);
+        mSerial.AddTail(window);
+        break;
+    }
+    case 1:
+        if (mUnk8C == -2) {
+            mUnk8C = 0;
+        }
+        gDinoBackup->SetLocalVar(mUnk78, mUnk8C);
+        gLcd->GetBottomDisplay()->mBlend->Reset();
+        Exit();
+        break;
+    }
 }
 
 DinoEventExecChoice::~DinoEventExecChoice() {
@@ -2307,35 +2387,45 @@ void DinoEventExecBattle::Idle() {
 // The TU's pooled pointer-to-member constants (see menu.cpp).
 extern "C" struct {
     u8 unk00[0x8];
-    void (DinoEventExecAutoWarp::*AutoWarpStart_08)();
-    u8 unk10[0x20 - 0x10];
+    void (DinoEventExecAutoWarp::*StateStart_08)();
+    void (DinoEventExecBattle::*StateLoadOverlays_10)();
+    void (DinoEventExecBattle::*StateOpenField_18)();
     void (DinoEventExecBattle::*Battle02041644_20)();
-    u8 unk28[0x38 - 0x28];
+    void (DinoEventExecBattle::*StateResult_28)();
+    u8 unk30[0x38 - 0x30];
     void (DinoEventExecCleaning::*Cleaning0203ff38_38)();
     u8 unk40[0x48 - 0x40];
     void (DinoEventExecCleaning::*StateEnd_48)();
-    u8 unk50[0x78 - 0x50];
-    void (DinoEventExecBattle::*Battle02041748_78)();
+    u8 unk50[0x58 - 0x50];
+    void (DinoEventExecBattle::*SoftReset_58)();
+    u8 unk60[0x78 - 0x60];
+    void (DinoEventExecBattle::*StateLevelUp_78)();
 } data_020be144;
 extern "C" struct {
     void (DinoEventExecCleaning::*CleaningStart_00)(); // 0x00
     void (DinoEventExecBattle::*StateCloseField_08)(); // 0x08
-    u8 unk10[0x28 - 0x10];
+    u8 unk10[0x20 - 0x10];
+    void (DinoEventExecAutoWarp::*StateWarp_20)(); // 0x20
     void (DinoEventExecCleaning::*StateCloseField_28)(); // 0x28
-    u8 unk30[0x40 - 0x30];
+    void (DinoEventExecBattle::*StateBattle_30)(); // 0x30
+    void (DinoEventExecBattle::*StateResetDisplays_38)(); // 0x38
     void (DinoEventExecCleaning::*func_02159b38_40)(); // 0x40
     void (DinoEventExecCleaning::*StateOpenField_48)(); // 0x48
     u8 unk50[0x58 - 0x50];
-    void (DinoEventExecBattle::*Battle020401b0_58)(); // 0x58
-    u8 unk60[0x78 - 0x60];
+    void (DinoEventExecBattle::*StateOrderSelect_58)(); // 0x58
+    u8 unk60[0x68 - 0x60];
+    void (DinoEventExecBattle::*StateOpenField_68)(); // 0x68
+    u8 unk70[0x78 - 0x70];
     void (DinoEventExecBattle::*Battle02041b24_78)(); // 0x78
 } data_020be1c4;
 extern "C" struct {
-    u8 unk00[0x30];
+    u8 unk00[0x10];
+    void (DinoEventExecBattle::*StateUnloadOverlays_10)();
+    u8 unk18[0x30 - 0x18];
     void (DinoEventExecBattle::*Battle020416d0_30)();
     u8 unk38[0x50 - 0x38];
     void (DinoEventExecBattle::*Battle0204079c_50)();
-    void (DinoEventExecAutoWarp::*AutoWarp02042014_58)();
+    void (DinoEventExecAutoWarp::*StateArrive_58)();
     u8 unk60[0x70 - 0x60];
     void (DinoEventExecBattle::*BattleStart_70)();
     void (DinoEventExecBattle::*DemoStart_78)();
@@ -2416,13 +2506,351 @@ void DinoEventExecBattle::StateStartEffect() {
 
 void DinoEventExecBattle::StateCloseField() {
     mEvent->CloseField(TRUE);
-    mState = data_020be1c4.Battle020401b0_58;
+    mState = data_020be1c4.StateOrderSelect_58;
+}
+
+// Gives a creature the part levels of the given level (1-12): with a part count, the level's total is shared
+// between that many parts (the first taking what doesn't divide).
+static inline void DinoBattleSetLevel(DinoCreatureState *creature, int level, s32 count = 0) {
+    if (level > 12) {
+        level = 12;
+    }
+    DinoCreaturePart *parts = creature->parts;
+    for (u32 j = 0; j < 4; j++) {
+        parts[j].level = 0;
+        parts[j].unk12 = 0;
+    }
+    if (count == 0) {
+        switch (level) {
+        case 12:
+            parts[3].level += kCreatureLevelLimits[0];
+        case 11:
+            parts[3].level += kCreatureLevelLimits[0];
+        case 10:
+            parts[3].level += kCreatureLevelLimits[0];
+        case 9:
+            parts[2].level += kCreatureLevelLimits[0];
+        case 8:
+            parts[2].level += kCreatureLevelLimits[0];
+        case 7:
+            parts[2].level += kCreatureLevelLimits[0];
+        case 6:
+            parts[1].level += kCreatureLevelLimits[0];
+        case 5:
+            parts[1].level += kCreatureLevelLimits[0];
+        case 4:
+            parts[1].level += kCreatureLevelLimits[0];
+        case 3:
+            parts[0].level += kCreatureLevelLimits[0];
+        case 2:
+            parts[0].level += kCreatureLevelLimits[0];
+        case 1:
+            parts[0].level += 50;
+        }
+    } else {
+        s32 total = kCreatureLevelLimits[0] * (level - 1) + 50;
+        s32 each = total / count;
+        for (int j = 0; j < count; j++) {
+            parts[j].level += each;
+            total -= each;
+        }
+        parts[0].level += total;
+    }
+}
+
+// A battle without the player's side set lets the player choose the order against the opponent's team (shown in a
+// random order); one with it goes straight to the battle.
+void DinoEventExecBattle::StateOrderSelect() {
+    MResource<DinoBattleData> battle = gDinoResource->LoadBattle(mBattle);
+    if (battle.Get()->GetPlayer() != NULL) {
+        mState = data_020be1c4.StateBattle_30;
+        return;
+    }
+    MLoadOverlay(0, M_OVERLAY_ID(ov003));
+    MLoadOverlay(0, M_OVERLAY_ID(ov006));
+    DinoUiOrderSelectInfo info;
+    MI_CpuFill8(&info, 0, sizeof(info));
+    const DinoBattleSideData *enemy = battle.Get()->GetEnemy();
+    info.name = gDinoResource->GetText(enemy->nameText);
+    for (u32 i = 0; i < enemy->creatureCount; i++) {
+        const DinoBattleCreatureData &entry = enemy->GetCreature(i);
+        DinoCreatureState *creature = &info.creatures[i];
+        creature->index = entry.id;
+        if (i < enemy->unk20) {
+            DinoBattleSetLevel(creature, entry.level, enemy->GetUnk24()[i]);
+        } else {
+            DinoBattleSetLevel(creature, entry.level);
+        }
+        info.creatures[i].unk14 = entry.unk08;
+    }
+    for (u32 i = 0; i < enemy->unk18; i++) {
+        info.unk84[i] = MFx32::FromRaw(enemy->GetUnk1C()[i]);
+    }
+    for (u32 i = 0; i < enemy->creatureCount - 1; i++) {
+        u32 j = i + gDinoResource->GetRandom()->Next(enemy->creatureCount - i);
+        std::swap(info.creatures[i], info.creatures[j]);
+        std::swap(info.unk84[i], info.unk84[j]);
+    }
+    mSerial.AddTail(new DinoUiOrderSelect(gDinoBackup->GetUnk34_26(), info, 0, battle.Get()->unk16, mBattle, 0));
+    mState = data_020be244.StateUnloadOverlays_10;
 }
 
 void DinoEventExecBattle::StateUnloadOverlays() {
     MUnloadOverlay(0, M_OVERLAY_ID(ov003));
     MUnloadOverlay(0, M_OVERLAY_ID(ov006));
     mState = data_020be244.Battle0204079c_50;
+}
+
+// Sets the battle up from its data (the player's side from the player's own team where the data has none) and
+// runs it, watched by the auto demo for a demo battle.
+void DinoEventExecBattle::StateBattle() {
+    MLoadOverlay(0, M_OVERLAY_ID(ov000));
+    mUnk8C = 0;
+    MResource<DinoBattleData> battle = gDinoResource->LoadBattle(mBattle);
+    MI_CpuFill8(mCreatures2, 0, sizeof(mCreatures2));
+    mUnk8D = battle.Get()->unk14;
+    DinoBattleParams params;
+    MI_CpuFill8(&params, 0, sizeof(params));
+    params.unk00 = 1;
+    params.unk08 = 0;
+    params.unk0C = 2;
+    params.unk10 = 0;
+    params.unk14 = 1;
+    params.unk1C = 1;
+    params.unk2C = battle.Get()->unk0C;
+    params.mScene = battle.Get()->scene;
+    params.unk154 = battle.Get()->unk30;
+    params.mTutorialId = battle.Get()->tutorialId;
+    params.mLiveName = (const char *)battle.Get()->liveName;
+    params.unk148 = battle.Get()->unk18;
+    params.unk14C = battle.Get()->unk1C;
+    params.unk150 = battle.Get()->unk20;
+    s32 rate = battle.Get()->unk54;
+    BOOL flag = gDinoBackup->GetSystemFlag(0x2c);
+    if (flag | (rate == -1)) {
+        params.unk160 = -1;
+    } else {
+        rate = battle.Get()->unk54;
+        params.unk160 = rate * gDinoBackup->GetSystemVar(0x2b) / 100;
+    }
+    const DinoBattleSideData *enemy = battle.Get()->GetEnemy();
+    params.sides[1].mName = gDinoResource->GetText(enemy->nameText);
+    params.sides[1].unk54 = enemy->unk0C;
+    params.sides[1].unk58 = enemy->unk30;
+    params.sides[1].unk88 = enemy->unk34;
+    for (u32 i = 0; i < enemy->creatureCount; i++) {
+        const DinoBattleCreatureData &entry = enemy->GetCreature(i);
+        DinoCreatureState *creature = (DinoCreatureState *)&params.sides[1].mCreatures[i];
+        creature->index = entry.id;
+        DinoBattleSetLevel(creature, entry.level);
+        params.sides[1].mCreatures[i].unk14 = entry.unk08;
+    }
+    params.unk158 = battle.Get()->unk4C != 0;
+    params.unk15C = battle.Get()->unk50;
+    for (u32 i = 0; i < enemy->unk10; i++) {
+        params.sides[1].unk5C[i] = enemy->GetUnk14()[i];
+    }
+    for (u32 i = 0; i < enemy->unk28; i++) {
+        (&params.sides[1].unk68)[i] = enemy->GetUnk2C()[i];
+    }
+    for (u32 i = 0; i < enemy->unk18; i++) {
+        (&params.sides[1].unk7C)[i] = enemy->GetUnk1C()[i];
+    }
+    for (u32 i = 0; i < enemy->unk20; i++) {
+        params.sides[1].mLevels[i] = enemy->GetUnk24()[i];
+    }
+    params.unk164 = battle.Get()->unk58;
+    const DinoBattleSideData *player = battle.Get()->GetPlayer();
+    if (player != NULL) {
+        DinoPlayerData data;
+        gDinoBackup->GetPlayer(&data, 0);
+        params.sides[0].unk88 = player->unk34;
+        if (player->nameText != 0) {
+            params.sides[0].mName = gDinoResource->GetText(player->nameText);
+        } else {
+            params.sides[0].mName = MEncodeText(std::wstring((const wchar_t *)data.name), 0);
+        }
+        if (player->unk0C != 0) {
+            params.sides[0].unk54 = player->unk0C;
+        } else {
+            params.sides[0].unk54 = data.horiderLevel;
+        }
+        if (player->unk30 != 0) {
+            params.sides[0].unk58 = player->unk30;
+        } else if (data.unk14_0 != 0) {
+            params.sides[0].unk58 = data.unk14_0 + 8;
+        } else {
+            params.sides[0].unk58 = data.rank + 1;
+        }
+        for (u32 i = 0; i < player->unk18; i++) {
+            (&params.sides[0].unk7C)[i] = player->GetUnk1C()[i];
+        }
+        for (u32 i = 0; i < player->unk20; i++) {
+            params.sides[0].mLevels[i] = player->GetUnk24()[i];
+        }
+        if (player->creatureCount != 0) {
+            for (u32 i = 0; i < player->creatureCount; i++) {
+                const DinoBattleCreatureData &entry = player->GetCreature(i);
+                DinoCreatureState *creature = (DinoCreatureState *)&params.sides[0].mCreatures[i];
+                creature->index = entry.id;
+                DinoBattleSetLevel(creature, entry.level);
+                params.sides[0].mCreatures[i].unk14 = entry.unk08;
+            }
+        } else {
+            DinoTeam team;
+            gDinoBackup->GetTeam(gDinoBackup->GetUnk34_26(), &team);
+            for (u32 i = 0; i < 3; i++) {
+                if (team.slots[i] != 0) {
+                    DinoCreatureState *creature = (DinoCreatureState *)&params.sides[0].mCreatures[i];
+                    gDinoBackup->GetCreature(team.slots[i], creature);
+                    u32 j;
+                    u32 parts = 0;
+                    for (j = 0; j < 4; j++) {
+                        if (creature->parts[j].level) {
+                            parts++;
+                        }
+                    }
+                    params.sides[0].mLevels[i] = parts;
+                }
+            }
+        }
+        if (player->unk10 != 0) {
+            params.unk08 = 2;
+            for (u32 i = 0; i < player->unk10; i++) {
+                params.sides[0].unk5C[i] = player->GetUnk14()[i];
+            }
+            for (u32 i = 0; i < player->unk28; i++) {
+                (&params.sides[0].unk68)[i] = player->GetUnk2C()[i];
+            }
+        }
+    } else {
+        DinoPlayerData data;
+        gDinoBackup->GetPlayer(&data, 0);
+        DinoTeam team;
+        gDinoBackup->GetTeam(gDinoBackup->GetUnk34_26(), &team);
+        params.sides[0].mName = MEncodeText(std::wstring((const wchar_t *)data.name), 0);
+        params.sides[0].unk54 = data.GetHoriderLevel();
+        if (data.unk14_0 != 0) {
+            params.sides[0].unk58 = data.unk14_0 + 8;
+        } else {
+            params.sides[0].unk58 = data.rank + 1;
+        }
+        for (u32 i = 0; i < 3; i++) {
+            if (team.slots[i] != 0) {
+                DinoCreatureState *creature = (DinoCreatureState *)&params.sides[0].mCreatures[i];
+                gDinoBackup->GetCreature(team.slots[i], creature);
+                u32 j;
+                u32 parts = 0;
+                for (j = 0; j < 4; j++) {
+                    if (creature->parts[j].level) {
+                        parts++;
+                    }
+                }
+                params.sides[0].mLevels[i] = parts;
+            }
+        }
+    }
+    for (u32 i = 0; i < 3; i++) {
+        mUnk90[i] = 0;
+    }
+    MTask *task = new DinoBattle(params, (u32)&mUnk8C, (u32)&mUnk8E, NULL, (u8 *)mUnk90);
+    if (mDemo != -1) {
+        mSerial.AddTail(new DinoBattleAutoDemo(task, (u8 *)mDemo));
+    } else {
+        mSerial.AddTail(task);
+    }
+    mState = data_020be144.StateResult_28;
+}
+
+// Lists an index in a vector of void *s. (Casting inside an inline keeps push_back's two flag bytes in the game's
+// slots; a cast at the call gives them each other's.)
+static inline void DinoPushIndex(std::vector<void *> &v, const u32 &i) {
+    v.push_back((void *const &)i);
+}
+
+// After the battle: a demo battle restarts the game (fading back in if it was lost), losing a battle that has to be
+// won is game over, and otherwise the result is saved and the team gets the experience, noting which creatures
+// levelled up (and which otherwise changed).
+// NONMATCHING: the game keeps the tag's argument address (sp - 4) in r7 and spills the creature copy's pointers
+// (its frame is 8 bytes bigger); ours spills the former.
+void DinoEventExecBattle::StateResult() {
+    MUnloadOverlay(0, M_OVERLAY_ID(ov000));
+    if (mDemo != -1) {
+        if (mUnk8C == 0) {
+            gLcd->GetBottomDisplay()->mBlend->Reset();
+            gLcd->GetBottomDisplay()->mWin->Reset();
+            gLcd->GetTopDisplay()->SetBackdrop(0xffff);
+            gLcd->GetBottomDisplay()->SetBackdrop(0xffff);
+            MTask *top;
+            MTask *bottom;
+            bottom = gLcd->GetBottomDisplay()->mBright->CreateFadeInFromBlack(30, 0);
+            top = gLcd->GetTopDisplay()->mBright->CreateFadeInFromBlack(30, 0);
+            MParallelTaskSet *fades = new MParallelTaskSet(TRUE);
+            fades->AddTail(top);
+            fades->AddTail(bottom);
+            mSerial.AddTail(fades);
+        }
+        mState = data_020be144.SoftReset_58;
+        return;
+    }
+    if (mUnk8C == 0 && mUnk8D != 0) {
+        gLcd->GetBottomDisplay()->mBlend->Reset();
+        gLcd->GetBottomDisplay()->mWin->Reset();
+        mEvent->SetResult(0);
+        MTextPicture *picture = new MTextPicture(gLcd->GetBottomDisplay(), "/image/gameover", TRUE, false);
+        picture->Show();
+        mParallel.AddTail(picture);
+        MTask *fadeOut;
+        MTask *exit;
+        MTask *wait = new MTimer(1);
+        exit = MTaskExitTransfer::Create(mEvent);
+        fadeOut = gLcd->GetBottomDisplay()->mBright->CreateFadeOutToBlack(60, 0);
+        MTask *hold = new MTimer(120);
+        MTask *fadeIn = gLcd->GetBottomDisplay()->mBright->CreateFadeInFromBlack(120, 0);
+        MTask *bgm = DinoSoundCreatePlayBgmTask(0x39f, 0);
+        MSerialTaskSet *serial = &mSerial;
+        serial->AddTail(bgm);
+        serial->AddTail(fadeIn);
+        serial->AddTail(hold);
+        serial->AddTail(fadeOut);
+        serial->AddTail(exit);
+        serial->AddTail(wait);
+        return;
+    }
+    gDinoBackup->SetFlag(mUnk80, mUnk8C);
+    if (mUnk88 != 0) {
+        gDinoBackup->SetFlag(mUnk88, mUnk8E);
+    }
+    DinoTeam team;
+    gDinoBackup->GetTeam(gDinoBackup->GetUnk34_26(), &team);
+    for (u32 i = 0; i < 5; i++) {
+        if (team.slots[i] != 0) {
+            gDinoBackup->GetCreature(team.slots[i], &mCreatures2[i]);
+            mCreatures[i] = mCreatures2[i];
+            u32 max, exp;
+            exp = mUnk90[0] + mCreatures2[i].unk0_8;
+            DinoCreatureState zero = DinoCreatureState();  // (the game zeroes such an unused temporary here)
+            max = kCreatureLevelLimits[0] * 11 + 50;
+            mCreatures2[i].unk0_8 = std::min(max, exp);
+            gDinoBackup->SetCreature(mCreatures2[i].index, &mCreatures2[i]);
+            if (GetCreatureLevel(mCreatures[i]) != GetCreatureLevel(mCreatures2[i])) {
+                DinoPushIndex(mUnk18C, i);
+            } else if (func_02031104(&mCreatures[i]) != func_02031104(&mCreatures2[i])) {
+                DinoPushIndex(mUnk198, i);
+            }
+        }
+    }
+    if (mUnk18C.size() != 0) {
+        mState = data_020be144.StateLoadOverlays_10;
+        DinoSoundLoadScene(0x20);
+        DinoSoundPlayBgm(0x456, 30);
+    } else if (mUnk198.size() != 0) {
+        mState = data_020be1c4.StateResetDisplays_38;
+        DinoSoundLoadScene(0x20);
+        DinoSoundPlayBgm(0x456, 30);
+    } else {
+        mState = data_020be1c4.StateOpenField_68;
+    }
 }
 
 void DinoEventExecBattle::StateLoadOverlays() {
@@ -2451,7 +2879,70 @@ void DinoEventExecBattle::StateResetDisplays() {
     gLcd->mMain->mBg->SetMode(3);
     gLcd->SetBottomDisplay(gLcd->mMain);
     gLcd->VSyncNow();
-    mState = data_020be144.Battle02041748_78;
+    mState = data_020be144.StateLevelUp_78;
+}
+
+// The level-ups' creature images and messages, one per state (then the field opens).
+extern const u32 data_0208a1e4;
+extern const u32 data_0208a1e8;
+extern const u32 data_0208a1ec;
+extern const u32 data_0208a1f0;
+extern const u32 data_0208a1f8;
+extern const u32 data_0208a4ac;
+extern MFx32 data_020b5ab0;
+extern MFx32 data_020b5ab4;
+
+// The point (s, s).
+static inline MFx32Point DinoUniform(const MFx32 &s) {
+    MFx32Point p;
+    p.x = s;
+    p.y = s;
+    return p;
+}
+
+// The task itself. Passing the level-up's sound task through it gives the task an extra copy, which changes the order
+// in which the compiler spills it beside the second scale anime (the game's slots).
+static inline MTask *DinoIdTask(MTask *t) {
+    return t;
+}
+
+// Adds a and b to a new parallel set (one that exits when both have). The set comes in as an argument (evaluated after
+// the tasks): the game's spill slots for the level-up's tasks follow from it.
+static inline MTask *DinoParallel(MParallelTaskSet *set, MTask *a, MTask *b) {
+    set->AddTail(a, b);
+    return set;
+}
+
+void DinoEventExecBattle::StateLevelUp() {
+    if (mUnk198.size() == 0) {
+        mState = data_020be144.StateOpenField_18;
+        mSerial.AddTail(DinoSoundCreateStopBgmTask(-1, 10), new MTimer(10));
+        return;
+    }
+    u32 i = (u32)mUnk198.front();
+    mUnk198.erase(mUnk198.begin());
+    char buf[0x100];
+    OS_SPrintf(buf, "/image/bg%03d", mCreatures2[i].index);
+    MExtAffinePicture *picture = new MExtAffinePicture(gLcd->GetBottomDisplay(), std::string(buf), TRUE, false);
+    picture->GetScreen()->SetCenter(0x80, 0x60);
+    picture->SetPriority(3);
+    picture->Show();
+    mParallel.AddTail(picture);
+    DinoEventReviveCreature *creatures = mCreatures2;
+    OS_SPrintf(buf, gDinoResource->GetText(data_0208a4ac), gDinoResource->GetCreatureText08(creatures[i].index),
+               func_02031104(&creatures[i]) - func_02031104(&mCreatures[i]));
+    GetSerial()->AddTail(
+        DinoParallel(new MParallelTaskSet(TRUE),
+                     gLcd->GetBottomDisplay()->mBright->CreateFadeInFromWhite(data_0208a1f0, data_0208a1ec),
+                     picture->GetScreen()->CreateScaleAnime(DinoUniform(data_020b5ab4), MFx32Point(MFx32(1), MFx32(1)),
+                                                            data_0208a1f0, data_0208a1ec)),
+        new MTimer(data_0208a1f8), DinoIdTask(DinoSoundCreatePlaySeTask(0x458, 0)),
+        new DinoCommonWindowMessageBox(gLcd->GetBottomDisplay(), MPoint(0x80, 0x60), std::string(buf), 4),
+        DinoParallel(new MParallelTaskSet(TRUE),
+                     gLcd->GetBottomDisplay()->mBright->CreateFadeOutToWhite(data_0208a1e4, data_0208a1e8),
+                     picture->GetScreen()->CreateScaleAnime(MFx32Point(MFx32(1), MFx32(1)), DinoUniform(data_020b5ab0),
+                                                            data_0208a1e4, data_0208a1e8)),
+        picture->CreateExitTransfer());
 }
 
 void DinoEventExecBattle::StateFadeOut() {
@@ -2480,7 +2971,60 @@ void DinoEventExecBattle::StateOpenField() {
 
 DinoEventExecAutoWarp::DinoEventExecAutoWarp(DinoEventLoop *event, u32 unk80, u32 unk84, u32 unk88)
     : MProcess(NULL), mEvent(event), mUnk80(unk80), mUnk84(unk84), mUnk88(unk88) {
-    mState = data_020be144.AutoWarpStart_08;
+    mState = data_020be144.StateStart_08;
+}
+
+void DinoEventExecAutoWarp::StateStart() {
+    mBgm = mEvent->GetField()->GetBgm();
+    mScene = DinoSoundGetScene();
+    mNewBgm = gDinoResource->GetMapBgmMatch(gDinoResource->GetRegionMapMatch(mUnk88));
+    mNewScene = gDinoResource->GetMapSceneMatch(gDinoResource->GetRegionMapMatch(mUnk88));
+    if (mEvent->GetField()->IsBgmChanging()) {
+        mBgm = mNewBgm = 0;
+    }
+    if (mBgm != 0 && (mScene != mNewScene || mBgm != mNewBgm)) {
+        mEvent->GetField()->StopBgm(30);
+    }
+    MParallelTaskSet *tasks = new MParallelTaskSet(TRUE);
+    switch (mUnk84) {
+    case 0:
+        tasks->AddTail(new DinoEventExecFade(mEvent, 1, 30, 1));
+        break;
+    case 1:
+        tasks->AddTail(new DinoEventExecFade(mEvent, 5, 30, 1));
+        break;
+    }
+    if (mUnk80 != (u32)-1) {
+        u16 angle = mUnk80 + 0x8000;
+        MFx32Point offset = MFx32Point(MFx32::FromRaw(FX_CosIdx(angle)), MFx32::FromRaw(FX_SinIdx(angle))) * MFx32(1);
+        tasks->AddTail(mEvent->GetField()->CreateCharaMoveOffsetTask(mEvent->GetField()->GetCamera()->GetFocus(),
+                                                                     offset, 30, 0, 0));
+    }
+    mSerial.AddTail(tasks);
+    int i;
+    for (i = 0; i < mEvent->GetField()->GetCharaSlotCount(); i++) {
+        if (mEvent->GetField()->GetCharaSlot(i)->IsUnk24Reacting()) {
+            MTask *se = DinoSoundCreatePlaySeTask(0x13C, 0);
+            MTimer *wait = new MTimer(1);
+            MSerialTaskSet *serial = new MSerialTaskSet(TRUE);
+            serial->AddTail(wait);
+            serial->AddTail(se);
+            mParallel.AddTail(serial);
+            break;
+        }
+    }
+    for (i = 0; i < mEvent->GetField()->GetCharaSlotCount(); i++) {
+        if (mEvent->GetField()->GetCharaSlot(i)->IsFocusNear()) {
+            MTask *se = DinoSoundCreatePlaySeTask(0xBF, 0);
+            MTimer *wait = new MTimer(0x23);
+            MSerialTaskSet *serial = new MSerialTaskSet(TRUE);
+            serial->AddTail(wait);
+            serial->AddTail(se);
+            mParallel.AddTail(serial);
+            break;
+        }
+    }
+    mState = data_020be1c4.StateWarp_20;
 }
 
 void DinoEventExecAutoWarp::StateWarp() {
@@ -2492,7 +3036,79 @@ void DinoEventExecAutoWarp::StateWarp() {
     chara.x = pos.x;
     chara.y = pos.y;
     gDinoBackup->SetChara(focus, &chara);
-    mState = data_020be244.AutoWarp02042014_58;
+    mState = data_020be244.StateArrive_58;
+}
+
+// An area of a field map (DinoFieldMap::GetArea).
+struct DinoFieldMapArea {
+    // (Both sides of the arrival loop's compare read it through this: the new area's id is loaded first.)
+    u32 GetId() const { return id; }
+
+    u32 id;         // 0x00
+    u8 unk04[0xC - 0x4];
+    u32 exitAngle;  // 0x0C: the way out of a warp (-1: none)
+    u32 fade;       // 0x10: how it fades in
+};
+
+struct DinoWarpDefs {
+    MFx32 GetUnk24() const { return unk24; }
+
+    u8 unk00[0x24];
+    MFx32 unk24;
+};
+
+// The serial's four tasks are one AddTail expression (evaluated right to left: wait, move, timer, turn; the set is
+// made last): as temporaries the wait and move tasks take the game's spill slots, and the walk time's 2 and 10 are
+// made before the square root.
+void DinoEventExecAutoWarp::StateArrive() {
+    if ((mNewBgm != 0 && mScene != mNewScene) || mBgm != mNewBgm) {
+        DinoSoundLoadScene(mNewScene);
+        mEvent->GetField()->PlayBgm(mNewBgm, 0);
+    }
+    MParallelTaskSet *tasks = new MParallelTaskSet(TRUE);
+    MFx32Point pos = mEvent->GetField()->GetChara(mEvent->GetField()->GetCamera()->GetFocus())->GetModel()->pos;
+    DinoFieldMapArea *area = (DinoFieldMapArea *)mEvent->GetField()->GetMap()->GetArea(pos);
+    switch (area->fade) {
+    case 0:
+        tasks->AddTail(new DinoEventExecFade(mEvent, 0, 30, 1));
+        break;
+    case 1:
+        tasks->AddTail(new DinoEventExecFade(mEvent, 4, 30, 1));
+        break;
+    }
+    int angle = area->exitAngle;
+    if (angle != (u32)-1) {
+        const DinoWarpDefs *defs = (const DinoWarpDefs *)gDinoResource->GetExcavate78();
+        MFx32 walk = mEvent->GetField()->GetMap()->GetWalkSpeed();
+        MFx32 speed = defs->GetUnk24() * walk;
+        MFx32Point step =
+            MFx32Point(MFx32::FromRaw(FX_CosIdx((u16)angle)), MFx32::FromRaw(FX_SinIdx((u16)angle))) / MFx32(4);
+        MFx32Point offset = step * MFx32(8);
+        do {
+            offset += step;
+        } while (((DinoFieldMapArea *)mEvent->GetField()->GetMap()->GetArea(pos + offset))->GetId() == area->GetId());
+        MSerialTaskSet *serial;
+        (serial = new MSerialTaskSet(TRUE))->AddTail(
+            mEvent->GetField()->CreateCharaAngleTask(mEvent->GetField()->GetCamera()->GetFocus(), angle, 1, 0),
+            new MTimer(10),
+            mEvent->GetField()->CreateCharaMoveOffsetTask(mEvent->GetField()->GetCamera()->GetFocus(), offset,
+                MFx32ToInt(offset.Length() / MFx32(2) * MFx32(10)), 0, 0),
+            mEvent->GetField()->CreateCharaWaitMoveTask(mEvent->GetField()->GetCamera()->GetFocus()));
+        tasks->AddTail(serial);
+        for (int i = 0; i < 100u; i++) {
+            DinoFieldChara *chara = mEvent->GetField()->GetCharaSlot(i);
+            DinoFieldCharaModel *model = chara->GetModel();
+            if (model->id != 0 && chara->GetTask()->unk4 == 1) {
+                model->pos = pos - step * MFx32(15);
+                model->angle = angle;
+                chara->ApplyMotion();
+            }
+        }
+    }
+    MTask *exit = MTaskExitTransfer::Create(this);
+    MSerialTaskSet *serial = &mSerial;
+    serial->AddTail(tasks);
+    serial->AddTail(exit);
 }
 
 // (A battle side made here emits its implicit constructor and destructor, which the game's code in this file calls.)
@@ -2501,3 +3117,29 @@ void DinoEventExecSideAnchor() {
     DinoBattleSide side;
 }
 #pragma dont_inline reset
+
+// The file's static initialization (see dino_static_init.h): the common layout header and three points of its own.
+// The stores are one comma expression in the static object's initializer, so the rects' MPoint temporaries are
+// __sinit's own expression temporaries (laid out top down like the game's) rather than an inlined ctor's.
+// NONMATCHING: the game's pool anchor past data_020be1c4 + 0x80 is _ZTI25DinoEventExecContainerNum (typeid() as the
+// anchor stops mwcc from hoisting the rect's zero half), and the MPoint(2, 2) store is scheduled earlier.
+extern "C" u8 data_020be7c4[];
+extern "C" u8 data_020be2c4[];
+#pragma always_inline on
+
+static struct DinoEventExecStaticInit {
+    DinoEventExecStaticInit(int) {}
+} sDinoEventExecStaticInit((
+    DINO_POOL_NV(MPoint, data_020be1c4, 0x60) = MPoint(256, 192),
+    DINO_POOL_NV(MRect, data_020be7c4, 0x48) = MRect(MPoint(0, 0), DINO_POOL_NV(MPoint, data_020be1c4, 0x60)),
+    DINO_POOL_NV(MPoint, data_020be144, 0x138) = MPoint(2, 2),
+    DINO_POOL_NV(MPoint, data_020be1c4, 0x50) = MPoint(36, 28),
+    DINO_POOL_NV(MRect, data_020be7c4, 0x78) = MRect(MPoint(0, 0), DINO_POOL_NV(MPoint, data_020be1c4, 0x50)),
+    DINO_POOL_NV(MPoint, data_020be7c4, 0x58) = MPoint(0, 24),
+    DINO_POOL_NV(MPoint, data_020be7c4, 0x60) = MPoint(256, 192),
+    DINO_POOL_NV(MRect, data_020be7c4, 0x68) = MRect(0, 0, 256, 24),
+    DINO_POOL_NV(MPoint, data_020be144, 0x70) = MPoint(128, 176),
+    DINO_POOL_NV(MPoint, data_020be2c4, 0) = MPoint(8, 150),
+    DINO_POOL_NV(MPoint, data_020be144, 0x160) = MPoint(64, 112),
+    0));
+

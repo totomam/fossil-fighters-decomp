@@ -1,4 +1,7 @@
 // DinoUiMuseum.
+// (The game's unit has no std::rotate: the linker kept another file's copy.)
+#define MSL_ROTATE_ELSEWHERE
+#pragma ipa file
 
 // Derived destructors have their bases' destructor bodies inlined; auto-inlining the ones defined above does that.
 #pragma auto_inline on
@@ -290,10 +293,67 @@ static inline const DinoMuseumDef *GetMuseumDef(const DinoMuseumDefs *defs, u32 
     return (const DinoMuseumDef *)((const u8 *)defs + defs->tableOffset) + id;
 }
 
-// OnStart's function-local static and its guard come first in the file's .bss (OnStart isn't decompiled yet).
-static u32 sOnStartStatic[2];
+// The layout's pooled places, filled in by the file's static initializer (see dino_static_init.h).
+extern "C" u32 data_ov006_02196188[];
+struct DinoUiMuseumLayout;
+extern DinoUiMuseumLayout data_ov006_02196208;
+struct DinoUiMuseumPaths;
+extern "C" DinoUiMuseumPaths data_ov006_02196288;
+// OnStart's guard and the word after it come first in the file's .bss. (The static initializer's layout stores run
+// as this object's construction: the game's file has no separate static-init object.)
+// NONMATCHING: __sinit_dino_ui_museum.cpp 93.3%, scheduling only (the game loads the second pool anchor before the
+// first store, and makes its last store after loading gDinoResource).
+static struct DinoUiMuseumOnStartStatic {
+    DinoUiMuseumOnStartStatic() {
+        DINO_POOL_WORD(data_ov006_02196288, 0x2c) = 128;
+        DINO_POOL_WORD(data_ov006_02196208, 0x24) = 8;
+        DINO_POOL_WORD(data_ov006_02196288, 0x30) = 176;
+        DINO_POOL_WORD(data_ov006_02196208, 0x28) = 150;
+        DINO_POOL_WORD(data_ov006_02196188, 0x4c) = 64;
+        DINO_POOL_WORD(data_ov006_02196188, 0x50) = 112;
+        DINO_POOL_WORD(data_ov006_02196208, 0x64) = 43;
+        DINO_POOL_WORD(data_ov006_02196208, 0x68) = 56;
+        DINO_POOL_WORD(data_ov006_02196208, 0x34) = 45;
+        DINO_POOL_WORD(data_ov006_02196208, 0x38) = 0;
+        DINO_POOL_WORD(data_ov006_02196208, 0x44) = 0;
+        DINO_POOL_WORD(data_ov006_02196208, 0x48) = 32;
+        DINO_POOL_WORD(data_ov006_02196208, 0x54) = -27;
+        DINO_POOL_WORD(data_ov006_02196208, 0x58) = -14;
+        DINO_POOL_WORD(data_ov006_02196208, 0x1c) = -27;
+        DINO_POOL_WORD(data_ov006_02196208, 0x20) = 14;
+        DINO_POOL_WORD(data_ov006_02196208, 0x7c) = -32;
+        DINO_POOL_WORD(data_ov006_02196288, 0x0) = 8;
+        DINO_POOL_WORD(data_ov006_02196288, 0x34) = -6;
+        DINO_POOL_WORD(data_ov006_02196288, 0x38) = 12;
+        DINO_POOL_WORD(data_ov006_02196208, 0x4) = 16;
+        DINO_POOL_WORD(data_ov006_02196208, 0x8) = 135;
+        DINO_POOL_WORD(data_ov006_02196208, 0x3c) = 45;
+        DINO_POOL_WORD(data_ov006_02196208, 0x40) = 0;
+        DINO_POOL_WORD(data_ov006_02196288, 0xc) = 128;
+        DINO_POOL_WORD(data_ov006_02196288, 0x10) = 96;
+        DINO_POOL_WORD(data_ov006_02196188, 0x5c) = 128;
+        DINO_POOL_WORD(data_ov006_02196188, 0x60) = 96;
+        DINO_POOL_WORD(data_ov006_02196188, 0x74) = 128;
+        DINO_POOL_WORD(data_ov006_02196188, 0x78) = 96;
+        DINO_POOL_WORD(data_ov006_02196288, 0x3c) = 247;
+        DINO_POOL_WORD(data_ov006_02196288, 0x40) = 127;
+        DINO_POOL_WORD(data_ov006_02196188, 0x3c) = 45;
+        DINO_POOL_WORD(data_ov006_02196188, 0x40) = 6;
+        DINO_POOL_WORD(data_ov006_02196208, 0xc) = 128;
+        DINO_POOL_WORD(data_ov006_02196208, 0x10) = 96;
+        DINO_POOL_WORD(data_ov006_02196188, 0x6c) = 90;
+        DINO_POOL_WORD(data_ov006_02196188, 0x70) = 5;
+        DINO_POOL_WORD(data_ov006_02196288, 0x4) = 40;
+        DINO_POOL_WORD(data_ov006_02196288, 0x8) = 42;
+        DINO_POOL_WORD(data_ov006_02196188, 0x44) = 128;
+        DINO_POOL_WORD(data_ov006_02196188, 0x48) = 96;
+    }
+
+    u32 guard;
+    u32 unk4;
+} sOnStartStatic;
 // The museum's definitions, held in a static object (made and freed by the file's static initializer).
-static MResource<DinoMuseumDefs> sMuseumDefs;
+static MResource<DinoMuseumDefs> sMuseumDefs = gDinoResource->LoadMuseumDefs();
 
 // The tabs' orders.
 struct DinoMuseumByUnk0C {
@@ -304,14 +364,14 @@ struct DinoMuseumByUnk0C {
     }
 };
 struct DinoMuseumByUnk0A {
-    static u32 Key(u32 id) { return GetMuseumDef(sMuseumDefs.Get(), id)->unk0A; }
+    static u16 Key(u32 id) { return GetMuseumDef(sMuseumDefs.Get(), id)->unk0A; }
     bool operator()(const u32 &a, const u32 &b) const {
         u32 x = Key(a);
         return x < Key(b);
     }
 };
 struct DinoMuseumByUnk08 {
-    static u32 Key(u32 id) { return GetMuseumDef(sMuseumDefs.Get(), id)->unk08; }
+    static u16 Key(u32 id) { return GetMuseumDef(sMuseumDefs.Get(), id)->unk08; }
     bool operator()(const u32 &a, const u32 &b) const {
         u32 x = Key(a);
         return x > Key(b);
@@ -334,8 +394,6 @@ template <>
 void __vec_deleter<MMotionFile, allocator<MMotionFile> >::erase_at_end(size_t n, Metrowerks::int2type<false>);
 }  // namespace std
 
-// NONMATCHING: clear()'s tag byte takes another stack slot; the medal menu's identical code matches under
-// `#pragma ipa file`, which this file (likely two of the game's) can't take as a whole.
 void DinoUiMuseumMenu::LoadCreatures() {
     mCreatures.clear();
     for (u32 id = 1; id <= gDinoResource->GetCreatureCount() - 1; id++) {
@@ -361,8 +419,6 @@ void DinoUiMuseumMenu::LoadCreatures() {
 }
 
 // The tab's sort (the game emits the whole stable_sort machinery here).
-// NONMATCHING: std::__inplace_merge (stack layout, and the game elides one argument copy), std::__stable_sort_move
-// (comp and the buffer's owner swap registers), std::__insertion_sort_move (the first few instructions' order).
 template void std::stable_sort(std::vector<u32>::iterator, std::vector<u32>::iterator, DinoMuseumByUnk0C);
 template void std::stable_sort(std::vector<u32>::iterator, std::vector<u32>::iterator, DinoMuseumByUnk0A);
 template void std::stable_sort(std::vector<u32>::iterator, std::vector<u32>::iterator, DinoMuseumByUnk08);
@@ -460,6 +516,8 @@ extern "C" struct {
 extern "C" struct {
     void (DinoUiMuseum::*FinishPageLeft_00)();
 } data_ov006_0219627c;
+
+template MTask *MCreateBgCallTask(DinoUiMuseum *obj, void (DinoUiMuseum::*func)(), int thread);
 
 // Turns to the next page (wrapping around), loading its motions in the background.
 void DinoUiMuseumMenu::PageRight() {
@@ -559,6 +617,8 @@ void DinoUiMuseumInformationMenu::Refresh() {
     mModel->SetModel(id);
 }
 
+// (Called, not inlined, by the buttons above: the file is built with ipa.)
+#pragma auto_inline off
 void DinoUiMuseumInformationMenu::PlayVoice() {
     DinoSoundPlaySe(gDinoResource->GetCreatureDef(mInfo->mCreatures[*mPage])->voice + 0x475, 0);
 }
@@ -586,6 +646,8 @@ void DinoUiMuseumInformationMenu::PageLeft() {
     Refresh();
 }
 
+#pragma auto_inline reset
+
 void DinoUiMuseumMenu::OnIdle() {
     mUnk1AC = TRUE;
 }
@@ -594,7 +656,6 @@ void DinoUiMuseumMenu::OnIdle() {
 #pragma auto_inline off
 template MTask *MCreateBgCallTask(DinoUiMuseum3DModel *obj, void (DinoUiMuseum3DModel::*func)(), int thread);
 #pragma auto_inline reset
-template MTask *MCreateBgCallTask(DinoUiMuseum *obj, void (DinoUiMuseum::*func)(), int thread);
 // DinoUiMuseumMenu::OnFocus (not decompiled yet) re-enables the help through a call task.
 // The menu's layout (filled in at start).
 struct DinoUiMuseumLayout {
@@ -687,10 +748,11 @@ void DinoUiMuseumMenu::CreateSlot(u32 index) {
 
 // The TU's pooled paths and places, and the main constants OnStart reads.
 extern "C" u32 data_ov006_02196188[];
-extern "C" struct {
+struct DinoUiMuseumPaths {
     u8 unk00[0xC];
     MPoint backPos;         // 0x0C
-} data_ov006_02196288;
+};
+extern "C" DinoUiMuseumPaths data_ov006_02196288;
 // The page buttons' places, in the path pool.
 static inline const MPoint &DinoUiMuseumPoint(u32 offset) {
     return *(const MPoint *)((const u8 *)data_ov006_02196188 + offset);
@@ -737,20 +799,26 @@ static inline const int *GetExcavate7C(MResource<DinoExcavateDefs> &defs) {
 }
 
 #pragma opt_common_subs off
+// &mParallel through non-member inlines: the loops hoist it into the frame's lowest slot, as the game does (see
+// DinoUiMedalMenu::OnStart).
+static inline MTaskSet *MuseumParallel(DinoUiMuseumMenu *menu) {
+    return &menu->mParallel;
+}
+static inline MTaskSet *MuseumInfoParallel(DinoUiMuseumInformationMenu *menu) {
+    return &menu->mParallel;
+}
 #pragma auto_inline off
 // The help areas, the page fraction and buttons, the tab picture and tabs, the cursor, the slots' cry numbers, the
 // name, the information picture and the 3D model; then the slots, and a fade in from white.
-// NONMATCHING: stack slots only (as DinoUiMedalMenu::OnStart): the game hoists the numbers loop's &mParallel before
-// its argument pointer and gives it the lowest slot.
 void DinoUiMuseumMenu::OnStart() {
-    u32 guard = data_ov006_02199188;
+    u32 guard = sOnStartStatic.guard;
     if (!(guard & 1)) {
         DINO_POOL_WORD(data_ov006_02196388, 0x70) = data_0208a5bc;
         DINO_POOL_WORD(data_ov006_02196388, 0x74) = data_0208a5b8;
         DINO_POOL_WORD(data_ov006_02196388, 0x78) = data_0208a5b4;
         DINO_POOL_WORD(data_ov006_02196388, 0x7c) = data_0208a5b0;
         DINO_POOL_WORD(data_ov006_02196408, 0) = data_0208a5ac;
-        DINO_POOL_WORD(data_ov006_02199188, 0) = guard | 1;
+        sOnStartStatic.guard = guard | 1;
     }
     SetLinkFallback(1);
     {
@@ -803,7 +871,7 @@ void DinoUiMuseumMenu::OnStart() {
     mCursor->Hide();
     MFontSet *numbers = new MFontSet(std::string(data_ov006_02196e54), 0, 0, 0);
     for (int i = 0; i < 15; i++) {
-        MTaskSet *tasks = &mParallel;
+        MTaskSet *tasks = MuseumParallel(this);
         MObjCanvas *canvas = new MObjCanvas(gCurrentDisplay, MPoint(0x20, 0x10), numbers->GetPalette(), TRUE);
         mVoices[i] = new MIndicator(canvas, numbers, 0);
         tasks->AddTail(mVoices[i]);
@@ -846,8 +914,10 @@ void DinoUiMuseumMenu::OnStart() {
     } else {
         FocusItem(mSlots[0]);
     }
-    MTask *sub = gLcd->mSub->mBright->CreateFadeInFromWhite(30, 0);
-    MTask *main = gLcd->mMain->mBright->CreateFadeInFromWhite(30, 0);
+    MTask *main;
+    MTask *sub;
+    sub = gLcd->mSub->mBright->CreateFadeInFromWhite(30, 0);
+    main = gLcd->mMain->mBright->CreateFadeInFromWhite(30, 0);
     MParallelTaskSet *fades = new MParallelTaskSet(TRUE);
     fades->AddTail(main, sub);
     mSerial.AddTail(fades);
@@ -897,8 +967,7 @@ inline DinoUiMuseumInformationVoiceButton::DinoUiMuseumInformationVoiceButton(Di
 #pragma auto_inline off
 // The help areas, the page, back and cry buttons, the element icons, the number, name and description, then the
 // page; fades the top screen in.
-// NONMATCHING: stack slots only: the element loop's hoisted &mParallel takes the game's lowest slot but our highest
-// (the same issue as DinoUiMuseumMenu::OnStart; every mwcc 2.0 build up to sp2 does this).
+#pragma opt_common_subs off
 void DinoUiMuseumInformationMenu::OnStart() {
     SetLinkFallback(1);
     {
@@ -950,7 +1019,8 @@ void DinoUiMuseumInformationMenu::OnStart() {
         mTypes[i]->SetPriority(0);
         mTypes[i]->Hide();
         ((MMotion *)mTypes[i])->Play(1, 0);
-        mParallel.AddTail(mTypes[i]);
+        MTaskSet *tasks = MuseumInfoParallel(this);
+        tasks->AddTail(mTypes[i]);
     }
     mParallel.AddTail(mOam);
     mParallel.AddTail(mBackground = new MTextPicture(std::string(data_ov006_02196eac), TRUE, false));
@@ -981,6 +1051,7 @@ void DinoUiMuseumInformationMenu::OnStart() {
     Refresh();
     mSerial.AddTail(gLcd->mSub->mBright->CreateFadeInFromBlack(5, 0));
 }
+#pragma opt_common_subs reset
 #pragma auto_inline reset
 
 // Moves the cursor to the item; a slot also shows its creature's name (and model) and restarts the help.
@@ -1054,11 +1125,14 @@ void DinoUiMuseum3DModel::LoadModel() {
     mTasks->AddTail(mModel);
 }
 
+// (Called, not inlined, by Refresh and OnFocus under ipa.)
+#pragma auto_inline off
 void DinoUiMuseum3DModel::SetModel(u32 id) {
     if (mRequested != id) {
         mRequested = id;
     }
 }
+#pragma auto_inline reset
 
 extern "C" struct {
     void (DinoUiMuseum3DModel::*LoadModel_00)();

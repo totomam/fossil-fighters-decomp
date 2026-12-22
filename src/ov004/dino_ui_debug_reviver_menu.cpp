@@ -38,6 +38,7 @@ void DinoUiDebugReviverMenu::OnStart() {
 // and 50); B leaves.
 // NONMATCHING: stack slots and registers only (the game puts each branch's state below the redraw's, and the item in r6).
 void DinoUiDebugReviverMenu::OnIdle() {
+    DinoUiDebugReviverMenuItem *item;
     if (GetInput()->GetPressed() & 0x100) {
         mUnkBC++;
         if (mUnkBC >= gDinoResource->GetCreatureCount()) {
@@ -55,7 +56,7 @@ void DinoUiDebugReviverMenu::OnIdle() {
         return;
     }
     if (GetInput()->GetPressed() & 0x40) {
-        DinoUiDebugReviverMenuItem *item = (DinoUiDebugReviverMenuItem *)GetFocusedItem();
+        item = (DinoUiDebugReviverMenuItem *)GetFocusedItem();
         DinoCreatureState state;
         gDinoBackup->GetCreature(item->mCreature, &state);
         if (state.parts[item->mPart].level < 150) {
@@ -69,7 +70,7 @@ void DinoUiDebugReviverMenu::OnIdle() {
         return;
     }
     if (GetInput()->GetPressed() & 0x80) {
-        DinoUiDebugReviverMenuItem *item = (DinoUiDebugReviverMenuItem *)GetFocusedItem();
+        item = (DinoUiDebugReviverMenuItem *)GetFocusedItem();
         DinoCreatureState state;
         gDinoBackup->GetCreature(item->mCreature, &state);
         if (state.parts[item->mPart].level) {
@@ -109,11 +110,8 @@ DinoUiDebugReviverMenuItem::~DinoUiDebugReviverMenuItem() {
 void DinoUiDebugReviverMenuItem::OnDecide() {
 }
 
-// NONMATCHING: register allocation only (the game builds the rect without moving the return slot out of r0).
 MRect DinoUiDebugReviverMenuItem::GetFrame() {
-    MRect frame(0, 0, 24, 12);
-    frame.Offset(mPos);
-    return frame.Inflate(6);
+    return MRect(0, 0, 24, 12).Moved(mPos).Inflate(6);
 }
 
 void DinoUiDebugReviverMenu::OnFocus(MMenuItem *item) {

@@ -45,7 +45,7 @@ src/ov000/ov000_0215ef04.cpp:
     .text       start:0x0215ef04 end:0x0215f030
 
 src/ov000/dino_battle_view_field.cpp:
-    .text       start:0x0215f22c end:0x0215fe8c
+    .text       start:0x0215f22c end:0x0215fccc
 
 src/ov000/ov000_02190654.cpp:
     .init       start:0x02190654 end:0x02190674
@@ -54,7 +54,7 @@ src/ov000/ov000_02190674.cpp:
     .init       start:0x02190674 end:0x02190694
 
 src/ov000/dino_battle_view_creature.cpp:
-    .text       start:0x0216f294 end:0x021700fc
+    .text       start:0x0216f294 end:0x021700a8
     .init       start:0x02190694 end:0x021906c4
 
 src/ov000/ov000_021906c4.cpp:
@@ -92,6 +92,7 @@ src/ov000/view_status_effect_icon.cpp:
 
 src/ov000/dino_battle_debug_log.cpp:
     .text       start:0x0217fcd0 end:0x0217ffdc
+    .init       start:0x02190a70 end:0x02190bf0
 
 src/ov000/dino_battle_view2.cpp:
     .text       start:0x0217ffdc end:0x021817fc
@@ -106,6 +107,7 @@ src/ov000/dino_battle_view_3d_camera.cpp:
 
 src/ov000/camera_load_task.cpp:
     .text       start:0x0218a8ac end:0x0218ada0
+    .init       start:0x02190d34 end:0x02190d74
 
 src/ov000/camera_wipe.cpp:
     .text       start:0x0218ada0 end:0x0218b4c0
@@ -120,6 +122,7 @@ src/ov000/dino_battle2.cpp:
 
 src/ov000/set_var_task.cpp:
     .text       start:0x0218c150 end:0x0218d1cc
+    .init       start:0x02190dcc end:0x02190e60
 
 src/ov000/dino_battle_view3.cpp:
     .text       start:0x0218d1cc end:0x0218da24
@@ -141,14 +144,15 @@ src/ov000/dino_battle_help.cpp:
     .text       start:0x0218f7ac end:0x0218fa08
 
 src/ov000/dino_battle_view_winner_scroll_task.cpp:
-    .text       start:0x0215fe8c end:0x02162694
+    .text       start:0x0215fccc end:0x02162694
     .init       start:0x021905f4 end:0x02190634
 
 src/ov000/creature_motion.cpp:
-    .text       start:0x021700fc end:0x02173fa8
+    .text       start:0x021700a8 end:0x02173fa8
 
 src/ov000/dino_battle_view_3d.cpp:
     .text       start:0x02184908 end:0x0218a4d8
+    .init       start:0x02190cc4 end:0x02190d34
 
 src/ov000/dino_battle_view_ui.cpp:
     .text       start:0x02175b40 end:0x021791f8

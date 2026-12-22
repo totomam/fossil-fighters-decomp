@@ -27,8 +27,14 @@
 #include "m/picture.h"
 #include "game/info_panel_window.h"
 #include "game/dino_sound.h"
+#include "game/dino_battle_view_3d.h"
+#include "game/dino_battle2.h"
 
 CreatureMotion::~CreatureMotion() {
+}
+
+// (Emitted here, with the vtable and the OnMessage thunk.)
+DinoBattleViewCreature::~DinoBattleViewCreature() {
 }
 
 NopTask::~NopTask() {
@@ -278,17 +284,20 @@ struct DinoAttackHit {
 };
 
 // Splits the damage between the attack's hits by their weights (the rounding goes to the first).
-// NONMATCHING: 90%, the game keeps the loop counter in a register (ours spills it and strength-reduces the index).
+// The attack's i-th hit.
+static inline const DinoAttackHit &DinoAttackHitOf(const DinoAttackDef *def, u32 i) {
+    return ((const DinoAttackHit *)((const u8 *)def + def->hits))[i];
+}
+
 void DinoSplitDamage(int *out, u32 attack, int total) {
     MI_CpuFill8(out, 0, 12);
     const DinoAttackDef *def = gDinoResource->GetAttackDef(attack);
     int count = def->hitCount;
     MFx32 sum = MFx32(DinoOffsetPtr<u16>(def, def->cost)[1]);
     int assigned = 0;
-    int *p = out;
     for (int i = 0; i < count; i++) {
-        int part = MFx32ToInt(MFx32(total) * MFx32(((const DinoAttackHit *)((const u8 *)def + def->hits))[i].weight) / sum);
-        *p++ = part;
+        int part = MFx32ToInt(MFx32(total) * MFx32(DinoAttackHitOf(def, i).weight) / sum);
+        out[i] = part;
         assigned += part;
     }
     while (assigned < total) {
@@ -297,17 +306,20 @@ void DinoSplitDamage(int *out, u32 attack, int total) {
     }
 }
 
-// Both screens fade in from white.
+// (Through a non-member inline, the game keeps &mParallel in its lowest stack slot.)
+static inline MParallelTaskSet *DinoParallelOf(DinoBattleViewEffectGameBegin *effect) {
+    return &effect->mParallel;
+}
+
 // Shows the "VS" mark and both players' name panels over the backdrop, then fades in.
-// NONMATCHING: the hoisted &mParallel sits at sp+0x18 where the game has it at sp+0x10 (below two temporaries).
 void DinoBattleViewEffectGameBegin::Start() {
     mOam = new MSmartOam(22, 0, TRUE);
     mVs = new MMotion(std::string(data_ov000_02193668.mPanelPath), mOam, 0, 1);
     mVs->SetPosition(0x80, 0x60);
-    MParallelTaskSet *parallel = &mParallel;
     for (int i = 0; i < 2; i++) {
         mPanels[i] = new DinoBattleViewEffectGameBeginPlayerNamePanel(
             mOam, mNames[i], i, ((DinoBattleView *)mUnk7C)->GetPlayerByAC(i)->GetUnkCC(), i ? true : false);
+        MParallelTaskSet *parallel = DinoParallelOf(this);
         parallel->AddTail(mPanels[i]);
         mPanels[i]->SetPriority(0);
     }
@@ -316,6 +328,7 @@ void DinoBattleViewEffectGameBegin::Start() {
     mState = data_ov000_02193668.StateFadeIn_50;
 }
 
+// Both screens fade in from white.
 void DinoBattleViewEffectGameBegin::StateFadeIn() {
     MTask *top, *bottom;
     bottom = gLcd->GetBottomDisplay()->mBright->CreateFadeInFromWhite(30, 0);
@@ -325,6 +338,56 @@ void DinoBattleViewEffectGameBegin::StateFadeIn() {
     set->AddTail(bottom);
     mSerial.AddTail(set);
     mState = data_ov000_02193668.State_38;
+}
+
+// The four in a row.
+static inline MTask *DinoGameBeginSerial(MTask *a, MTask *b, MTask *c, MTask *d) {
+    MSerialTaskSet *set = new MSerialTaskSet(TRUE);
+    set->AddTail(a);
+    set->AddTail(b);
+    set->AddTail(c);
+    set->AddTail(d);
+    return set;
+}
+
+// The three at once.
+static inline MTask *DinoGameBeginParallel(MTask *a, MTask *b, MTask *c) {
+    MParallelTaskSet *set = new MParallelTaskSet(TRUE);
+    set->AddTail(a);
+    set->AddTail(b);
+    set->AddTail(c);
+    return set;
+}
+
+// Shows "VS": the players' names fly in from the sides and hold, then slide away (the top one up, the bottom one
+// down) with the backdrop. (One expression: the game gives the points' temporaries stack slots in this order.)
+void DinoBattleViewEffectGameBegin::StateNames() {
+    mVs->Show();
+    mVs->Play(1, 0);
+    int topY = 48 - mPanels[0]->GetHeight() / 2;
+    int topX = 128 - mPanels[0]->GetWidth() / 2;
+    int bottomY = 144 - mPanels[1]->GetHeight() / 2;
+    int bottomX = 128 - mPanels[1]->GetWidth() / 2;
+    mPanels[0]->Hide();
+    mPanels[1]->Hide();
+    mSerial.AddTail(
+        new MTimer(10),
+        DinoGameBeginParallel(
+            DinoGameBeginSerial(mBack->CreateShowTransfer(),
+                                mBack->CreateCoordAnime(MPoint(0, 192), MPoint(0, 0), 20, -2), new MTimer(80),
+                                mBack->CreateCoordAnime(MPoint(0, 0), MPoint(0, -192), 20, 2)),
+            DinoGameBeginSerial(mPanels[0]->CreateShowTransfer(),
+                                mPanels[0]->CreateCoordAnime(MPoint(topX - 304, topY), MPoint(topX - 64, topY), 20, -2),
+                                mPanels[0]->CreateCoordAnime(MPoint(topX - 64, topY), MPoint(topX - 32, topY), 80, 0),
+                                mPanels[0]->CreateCoordAnime(MPoint(topX - 32, topY), MPoint(topX - 32, topY - 128), 20,
+                                                             2)),
+            DinoGameBeginSerial(
+                mPanels[1]->CreateShowTransfer(),
+                mPanels[1]->CreateCoordAnime(MPoint(bottomX + 304, bottomY), MPoint(bottomX + 64, bottomY), 20, -2),
+                mPanels[1]->CreateCoordAnime(MPoint(bottomX + 64, bottomY), MPoint(bottomX + 32, bottomY), 80, 0),
+                mPanels[1]->CreateCoordAnime(MPoint(bottomX + 32, bottomY), MPoint(bottomX + 32, bottomY + 128), 20,
+                                             2))),
+        MTaskExitTransfer::Create(this));
 }
 
 void SetCretureIconTask::Idle() {
@@ -345,7 +408,7 @@ extern "C" MTask *func_ov000_0216ff18(DinoBattleViewCreature *creature, MPoint f
                                        BOOL shuffle, int arg);
 
 extern "C" const u32 data_0208a2b0;    // the action bar's pinch text
-extern "C" const u32 data_0208a2b8[];  // (word 2) its leaving-the-pinch text
+extern "C" const u32 data_0208a2c0;    // (data_0208a2b8[2], reached by its own address) its leaving-the-pinch text
 // The TU's pooled pinch mark path (word 1).
 extern "C" const char *const data_ov000_02193030[];
 
@@ -357,7 +420,13 @@ inline MTask *DinoBattleView::CreateActionInfoBarUpdateTask(u32 text) {
     return CreatePostTask(new DinoBattleViewActionInfoBarUpdateRequest(text));
 }
 
-// NONMATCHING: the game reads the creature's side for the bar text after allocating the request (here before).
+// (The creature is passed whole: the game reads its side after allocating the request.)
+static inline MTask *DinoCreatePinchTextTask(DinoBattleView *view, u32 text, const DinoBattleViewCreature *c) {
+    return view->CreatePostTask(new DinoBattleViewActionInfoBarUpdateRequest(text + (c->mUnkB0 == 1 ? 1 : 0)));
+}
+
+// NONMATCHING (99.97%): four spill slots differ (enable/wait/string-flag/tasks). The shared load after the join is the
+// value ternary over two scalar symbols (the late tail merge folds the identical `ldr [r0]`s).
 void DinoBattleViewCreature::SetLife(int life) {
     if (mUnkF8 == 0 || life == 0) {
         mUnkF8 = life;
@@ -368,12 +437,12 @@ void DinoBattleViewCreature::SetLife(int life) {
     if (GetDefUnk61() != 5 || pinch == IsInPinch()) {
         return;
     }
-    u32 text = *(pinch ? &data_0208a2b0 : &data_0208a2b8[2]);
+    u32 text = pinch ? data_0208a2b0 : data_0208a2c0;
     MSerialTaskSet *set = new MSerialTaskSet(TRUE);
     ((DinoBattleViewPlayer *)mUnkDC)->mView->IncUnk13C();
     MTask *enable = ((DinoBattleViewPlayer *)mUnkDC)->mView->CreateEnableRootSelectTask();
     MTask *wait = ((DinoBattleViewPlayer *)mUnkDC)->mView->CreateWaitActionInfoBarTask();
-    MTask *post = ((DinoBattleViewPlayer *)mUnkDC)->mView->CreateActionInfoBarUpdateTask(text + (mUnkB0 == 1 ? 1 : 0));
+    MTask *post = DinoCreatePinchTextTask(((DinoBattleViewPlayer *)mUnkDC)->mView, text, this);
     set->AddTail(DinoBattleViewPopNumber::CreateWaitTask(), post, wait, enable);
     if (!pinch) {
         MSmartOam *oam = new MSmartOam(10, 5, TRUE);
@@ -493,6 +562,573 @@ void DinoBattleViewCreature::SetUnitModes(BOOL on) {
 }
 
 // Hides the creature's icons, lifebar and motion, and plays its marker's closing animation.
+// The damage motions: by the damage's kind and flag, the hit effect's anime, the creature's motion and (filled in
+// on first use) the effect's motion file.
+struct DinoDamageMotion {
+    u32 kind;       // 0x00
+    u8 flag;        // 0x04: hides the creature after (it's down)
+    u32 anime;      // 0x08: the creature's
+    u32 effectAnime;    // 0x0C
+    const char *path;   // 0x10
+};
+extern "C" DinoDamageMotion data_ov000_02193254[7];
+// (The game's code reaches the table's paths through these two nearby addresses, 0x24 before it and 0x5C into it.)
+extern "C" const char *data_ov000_02193230[], *data_ov000_021932b0[];
+extern "C" u32 data_ov000_021978d8;     // their initialization guard
+extern "C" const char *const data_0208a2a4, *const data_0208a2a8, *const data_0208a2ac;
+
+// (path by const&, copied first: the game reads the pooled path only after the base ctor; &mParallel is cached.)
+inline EffectMotionTask::EffectMotionTask(const char *const &path, int anime, MPoint pos, MPoint offset) : MProcess(NULL) {
+    const char *p = path;
+    MSmartOam *oam = new MSmartOam(10, 0, TRUE);
+    oam->SetOffset(offset);
+    MMotion *motion = new MMotion(std::string(p), oam, 0, 1);
+    motion->SetPosition(pos);
+    motion->SetPriority(1);
+    motion->Show();
+    motion->Play(anime, 0);
+    motion->GetUnit()->SetMode(1);
+    MTaskSet *par = &mParallel;
+    par->AddTail(motion);
+    par->AddTail(oam);
+    mSerial.AddTail(motion->CreateWaitStopTask(), MTaskExitTransfer::Create(this));
+}
+
+extern "C" const u32 data_0208a154;    // frames after a support effect
+extern "C" void func_ov000_0217e590(DinoBattleViewStatusEffectIcon *icon, MPoint coord);
+// The TU's pooled pointer-to-member constants: the status icons' position setters.
+extern "C" void (DinoBattleViewStatusEffectIcon::*const data_ov000_02193094)(MPoint);
+extern "C" void (DinoBattleViewStatusEffectIcon::*const data_ov000_0219305c)(MPoint);
+
+extern "C" void func_ov000_0216fcb8(DinoBattleViewCreature *creature, u32 id);
+extern "C" MPoint func_ov000_0216f434(int side, u32 kind);
+extern "C" MPoint func_ov000_0216f600(int side, u32 kind);
+extern "C" const u32 data_0208a274, data_0208a278;    // evolved-into texts (left / right player)
+extern "C" void func_ov000_0218b4dc(DinoBattleViewActionInfoBar *bar, const char *text);
+
+// NONMATCHING
+// (At optimization level 3, as the game was.)
+#pragma optimization_level 3
+void DinoBattleViewCreature::OnMessage(MMessage *msg) {
+    switch (msg->mId) {
+    case 0x1005F: {
+        DinoBattleViewCreatureDamagedUpdateRequest *req = (DinoBattleViewCreatureDamagedUpdateRequest *)msg;
+        if (req->mUnk10 != mUnkAC) {
+            return;
+        }
+        if (!(data_ov000_021978d8 & 1)) {
+            data_ov000_02193230[0x34 / 4] = data_0208a2a4;
+            data_ov000_02193230[0x48 / 4] = data_0208a2a8;
+            data_ov000_02193230[0x5C / 4] = data_0208a2a8;
+            data_ov000_02193230[0x70 / 4] = data_0208a2a8;
+            data_ov000_021932b0[0x04 / 4] = data_0208a2a8;
+            data_ov000_021932b0[0x18 / 4] = data_0208a2ac;
+            data_ov000_021932b0[0x2C / 4] = data_0208a2ac;
+            data_ov000_021978d8 |= 1;
+        }
+        for (u32 i = 0; i < 7; i++) {
+            if (req->mUnk1C == data_ov000_02193254[i].kind && req->mUnk20 == data_ov000_02193254[i].flag) {
+                u32 effectAnime = data_ov000_02193254[i].effectAnime;
+                if (effectAnime != 1 && !req->mUnk21) {
+                    mSerial.AddTail(new UpdateLifePointTask(this, -req->mUnk18, 0));
+                }
+                MSmartOam *oam = new MSmartOam(10, 0, TRUE);
+                oam->SetOffset(((MSmartOam *)mUnkD8)->GetOffset());
+                MMotion *effect = new MMotion(std::string(data_ov000_02193030[2]), oam, 0, 1);
+                effect->SetPosition(mMotion->GetPosition());
+                effect->SetPriority(1);
+                effect->Show();
+                effect->GetUnit()->SetMode(1);
+                MTaskSet *tasks = ((DinoBattleViewPlayer *)mUnkDC)->mView->mUnkE0->mTasksBC;
+                tasks->AddTail(effect);
+                tasks->AddTail(oam);
+                int se = -1;
+                switch (data_ov000_02193254[i].kind) {
+                case 3:
+                    se = req->mUnk21 ? 0x56D : 0x4D;
+                    break;
+                case 2:
+                    se = req->mUnk21 ? 0x56D : 0x4E;
+                    break;
+                case 0:
+                    se = 0x50;
+                    break;
+                }
+                if (se != -1) {
+                    mSerial.AddTail(DinoSoundCreatePlaySeTask(se, 0));
+                }
+                MParallelTaskSet *together = new MParallelTaskSet(TRUE);
+                if (req->mUnk21) {
+                    // Knocked out of its place: slides to the front, then the life bar follows.
+                    MPoint pos = func_ov000_0216f320(mUnkB0, 3, FALSE);
+                    ClearAdvantage();
+                    MTask *mark = mMotion140->CreateCoordTransfer(
+                        MPoint(pos.x + ((const int *)data_ov000_02193030)[0x13], pos.y + ((const int *)data_ov000_02193030)[0x14]));
+                    UpdateLifePointTask *life = new UpdateLifePointTask(this, -req->mUnk18, 0);
+                    DinoBattleView *view = ((DinoBattleViewPlayer *)mUnkDC)->mView;
+                    MTask *move = ((DinoBattleView3D *)view->GetUnkEC())
+                                      ->CreatePostTask(new DinoBattleViewCreatureMoveRequest(
+                                          0, ((DinoBattleViewPlayer *)mUnkDC)->GetUnkA8(), GetUnkAC(), mUnkB4, 3, 0));
+                    MTask *timer = new MTimer(30);
+                    MPoint at = pos;
+                    MTask *setCoord = new SetCoordTask(this, at);
+                    MTask *show = ((DinoBattleViewLifebar *)mUnkE0)->CreateShowTask();
+                    MTask *barCoord = ((DinoBattleViewLifebar *)mUnkE0)->CreateCoordTask(func_ov000_0216f4c0(mUnkB0, 3, unk134));
+                    MTask *slide = mMotion->CreateCoordAnime(GetCoord(), pos, 10, -2);
+                    MTask *hide = ((DinoBattleViewLifebar *)mUnkE0)->CreateHideTask();
+                    MSerialTaskSet *seq = new MSerialTaskSet(TRUE);
+                    seq->AddTail(hide, slide, barCoord, show, setCoord, timer, move, life);
+                    together->AddTail(seq);
+                    together->AddTail(mark);
+                    mUnkB4 = 3;
+                    mMotion->SetArg(0, 0);
+                }
+                MTask *playEffect = effect->CreatePlayTransfer(effectAnime, 0);
+                MTask *play = mMotion->CreatePlayTransfer(data_ov000_02193254[i].anime, 0);
+                MSerialTaskSet *plays = new MSerialTaskSet(TRUE);
+                plays->AddTail(play, playEffect);
+                together->AddTail(plays);
+                MTask *exitOam = MTaskExitTransfer::Create(oam);
+                MTask *exitEffect = MTaskExitTransfer::Create(effect);
+                MTask *waitEffect = effect->CreateWaitStopTask();
+                MTask *waitMotion = mMotion->CreateWaitStopTask();
+                mSerial.AddTail(together, waitMotion, waitEffect, exitEffect, exitOam);
+                if (data_ov000_02193254[i].flag) {
+                    mSerial.AddTail(mMotion->CreateHideTransfer());
+                } else {
+                    mSerial.AddTail(mMotion->CreatePlayTransfer(func_ov000_0216f698(mUnkB4, unk134, mUnk159), 0));
+                }
+                break;
+            }
+        }
+        SetLife(req->mUnk14);
+        if (req->mUnk0C != 0) {
+            mSerial.AddTail(((MMessageObserver *)req->mUnk0C)->CreatePostTask(new DinoBattleViewCreatureDamagedUpdateResult()));
+        }
+        return;
+    }
+    case 0x1002F: {
+        DinoBattleViewCreatureUpdateRequest *req = (DinoBattleViewCreatureUpdateRequest *)msg;
+        if (req->mUnk10 != mUnkAC) {
+            break;
+        }
+        BOOL hurt = FALSE;
+        if (req->mUnk3C) {
+            const DinoBattleAdjustDefs *defs = gDinoResource->GetBattleAdjustDefs();
+            int dx = defs->unk140[0];
+            int dy = defs->unk140[1];
+            MPoint pos = mMotion->GetPosition().Offset(dx, dy);
+            int diff = req->mUnk18 - mUnkF8;
+            if (diff != 0) {
+                if (diff < 0) {
+                    hurt = TRUE;
+                }
+                MTask *life = new DinoBattleViewPopNumber(((DinoBattleViewPlayer *)mUnkDC)->mView, (MSmartOam *)mUnkD8, pos,
+                                                          req->mUnk18, 0, 3);
+                ((DinoBattleViewPlayer *)mUnkDC)
+                    ->AddTimedTask(new DinoBattleViewPopNumber(((DinoBattleViewPlayer *)mUnkDC)->mView, (MSmartOam *)mUnkD8,
+                                                               pos, diff, 0, 0),
+                                   life);
+            } else {
+                MTask *life = new DinoBattleViewPopNumber(((DinoBattleViewPlayer *)mUnkDC)->mView, (MSmartOam *)mUnkD8, pos,
+                                                          req->mUnk18, 0, 3);
+                ((DinoBattleViewPlayer *)mUnkDC)
+                    ->AddTimedTask(new DinoBattleViewPopNumber(((DinoBattleViewPlayer *)mUnkDC)->mView, (MSmartOam *)mUnkD8,
+                                                               pos, 0, 1, 2),
+                                   life);
+            }
+        }
+        mUnkF4 = req->mUnk14;
+        mUnkFC = req->mUnk1C;
+        mUnk100 = req->mUnk20;
+        mUnk104 = req->mUnk24;
+        mUnk108 = req->mUnk28;
+        mUnk10C = req->mUnk2C;
+        mFlags14C = req->mUnk38;
+        SetUnk118(req->mUnk30);
+        ((DinoBattleViewLifebar *)mUnkE0)->SetLife(req->mUnk18, mUnkF4);
+        if (hurt) {
+            MTask *play = mMotion->CreatePlayTransfer(func_ov000_0216f698(mUnkB4, unk134, mUnk159), 0);
+            mSerial.AddTail(CreateDownTask(), play);
+        }
+        SetLife(req->mUnk18);
+        if (req->mUnk0C != 0) {
+            mSerial.AddTail(((MMessageObserver *)req->mUnk0C)->CreatePostTask(new DinoBattleViewCreatureUpdateResult()));
+        }
+        return;
+    }
+    case 0x1005D: {
+        DinoBattleViewCreatureTurnBeginSignal *sig = (DinoBattleViewCreatureTurnBeginSignal *)msg;
+        if (sig->mUnk0C == ((DinoBattleViewPlayer *)mUnkDC)->mUnkA8) {
+            unk134 = TRUE;
+            if (mUnkB4 == 3 && !sig->mUnk10) {
+                SetFlag144(5);
+            }
+        }
+        break;
+    }
+    case 0x1005E:
+        if (((DinoBattleViewCreatureTurnEndSignal *)msg)->mUnk0C == ((DinoBattleViewPlayer *)mUnkDC)->mUnkA8) {
+            unk134 = FALSE;
+        }
+        break;
+    case 0x10051: {
+        DinoBattleViewCreatureSupportEffectRequest *req = (DinoBattleViewCreatureSupportEffectRequest *)msg;
+        if (req->mUnk10 != mUnkAC) {
+            return;
+        }
+        SetUnk118(req->mUnk14);
+        mTasks11C[0]->AddTail(new EffectMotionTask(data_ov000_02193030[1], 2, mMotion->GetPosition(),
+                                                   ((MSmartOam *)mUnkD8)->GetOffset()));
+        MSerialTaskSet *seq = new MSerialTaskSet(TRUE);
+        MTask *back = mMotion->CreatePlayTransfer(func_ov000_0216f698(mUnkB4, unk134, mUnk159), 0);
+        MTask *wait = mMotion->CreateWaitStopTask();
+        MTask *play = mMotion->CreatePlayTransfer(7, 0);
+        seq->AddTail(DinoSoundCreatePlaySeTask(0x53, 0), play, wait, back);
+        mParallel.AddTail(seq);
+        mSerial.AddTail(new MTimer(data_0208a154));
+        if (req->mUnk0C != 0) {
+            mSerial.AddTail(((MMessageObserver *)req->mUnk0C)->CreatePostTask(new DinoBattleViewCreatureSupportEffectResult()));
+        }
+        return;
+    }
+    case 0x10053: {
+        DinoBattleViewCreatureMotionEffectRequest *req = (DinoBattleViewCreatureMotionEffectRequest *)msg;
+        if (req->mUnk10 != mUnkAC) {
+            break;
+        }
+        if (req->mUnk14 == 0 && req->mUnk18 == 0) {
+            mTasks11C[0]->Clear();
+        } else {
+            int dx = 0;
+            int dy = 0;
+            BOOL keep = FALSE;
+            const char *path = data_ov000_02193030[1];
+            if (req->mUnk1C == 1) {
+                path = data_ov000_02193030[4];
+                if (req->mUnk14 == 1) {
+                    mSerial.AddTail(DinoSoundCreatePlaySeTask(0x4C, 0));
+                    dy = 0x18;
+                    dx = 0x10;
+                }
+            } else {
+                switch (req->mUnk14) {
+                case 2:
+                    mSerial.AddTail(DinoSoundCreatePlaySeTask(0x53, 0));
+                    break;
+                case 3:
+                    mSerial.AddTail(DinoSoundCreatePlaySeTask(0x54, 0));
+                    break;
+                case 1:
+                    mSerial.AddTail(DinoSoundCreatePlaySeTask(0x55, 0));
+                    break;
+                case 6:
+                    keep = TRUE;
+                    break;
+                }
+            }
+            if (((DinoBattleViewPlayer *)mUnkDC)->GetUnkAC() == 1) {
+                dx = -dx;
+            }
+            if (req->mUnk18 != 0) {
+                MSerialTaskSet *seq = new MSerialTaskSet(TRUE);
+                MTask *back = mMotion->CreatePlayTransfer(func_ov000_0216f698(mUnkB4, unk134, mUnk159), 0);
+                MTask *wait = mMotion->CreateWaitStopTask();
+                seq->AddTail(mMotion->CreatePlayTransfer(req->mUnk18, 0), wait, back);
+                mParallel.AddTail(seq);
+            }
+            EffectMotionTask *effect = new EffectMotionTask(path, req->mUnk14, mMotion->GetPosition().Offset(dx, dy),
+                                                            ((MSmartOam *)mUnkD8)->GetOffset());
+            if (keep) {
+                mTasks11C[0]->AddTail(effect);
+            } else if ((s32)req->mUnk20 < 0) {   // (a negative delay: wait for the effect itself)
+                mSerial.AddTail(effect);
+            } else {
+                mTasks11C[0]->AddTail(effect);
+                mSerial.AddTail(new MTimer(req->mUnk20));
+            }
+        }
+        NopTask *nop = new NopTask();
+        ((DinoBattleViewPlayer *)mUnkDC)->mView->mUnkE0->mTasksBC->AddTail(nop);
+        mSerial.AddTail(MTaskExitTransfer::Create(nop));
+        if (req->mUnk0C != 0) {
+            mSerial.AddTail(((MMessageObserver *)req->mUnk0C)->CreatePostTask(new DinoBattleViewCreatureMotionEffectResult()));
+        }
+        return;
+    }
+    case 0x10057: {
+        DinoBattleViewCreaturePlayMotionRequest *req = (DinoBattleViewCreaturePlayMotionRequest *)msg;
+        if (req->mUnk10 != mUnkAC) {
+            break;
+        }
+        MTask *back = mMotion->CreatePlayTransfer(func_ov000_0216f698(mUnkB4, unk134, mUnk159), 0);
+        MTask *wait = mMotion->CreateWaitStopTask();
+        mSerial.AddTail(mMotion->CreatePlayTransfer(req->mUnk14, 0), wait, back);
+        if (req->mUnk0C != 0) {
+            mSerial.AddTail(((MMessageObserver *)req->mUnk0C)->CreatePostTask(new DinoBattleViewCreaturePlayMotionResult()));
+        }
+        // (falls through)
+    }
+    case 0x10046: {
+        DinoBattleViewPlayerUpdateStateIconRequest *req = (DinoBattleViewPlayerUpdateStateIconRequest *)msg;
+        if (req->mUnk14 != mUnkAC) {
+            break;
+        }
+        BOOL support = FALSE;
+        BOOL other = FALSE;
+        for (int i = 0; i < (int)req->mUnk18; i++) {
+            switch (req->mUnk1C[i] & 0xF) {
+            case 8:
+            case 9:
+            case 10:
+            case 11:
+                support = TRUE;
+                break;
+            default:
+                other = TRUE;
+                break;
+            }
+        }
+        mMotion->SetArg(support, other);
+        func_ov000_0217e590(mStatusIcons, GetCoord());
+        mStatusIcons->SetEffects(req->mUnk18, req->mUnk1C);
+        MTask *wait = mStatusIcons->CreateWaitTask();
+        mSerial.AddTail(new MTimer(1), wait);
+        if (req->mUnk0C != 0) {
+            mSerial.AddTail(((MMessageObserver *)req->mUnk0C)->CreatePostTask(new DinoBattleViewPlayerUpdateStateIconResult()));
+        }
+        return;
+    }
+    case 0x10048: {
+        DinoBattleViewDeleteStatusEffectSignal *sig = (DinoBattleViewDeleteStatusEffectSignal *)msg;
+        if (sig->mUnk0C == mUnkAC) {
+            mStatusIcons->RemoveEntry(sig->mUnk10);
+        }
+        break;
+    }
+    case 0x10021: {
+        DinoBattleViewCreatureMoveRequest *req = (DinoBattleViewCreatureMoveRequest *)msg;
+        if (req->mUnk14 != mUnkAC) {
+            break;
+        }
+        if (mUnkB4 == 3) {
+            ClearFlag144(5);
+        }
+        mUnkB4 = req->mUnk1C;
+        mSerial.AddTail(((DinoBattleViewLifebar *)mUnkE0)->CreateHideTask());
+        if (req->mUnk18 == 0) {
+            mMotion->SetArg(0, 0);
+        }
+        MTask *show = ((DinoBattleViewLifebar *)mUnkE0)->CreateShowTask();
+        MTask *barCoord =
+            ((DinoBattleViewLifebar *)mUnkE0)->CreateCoordTask(func_ov000_0216f4c0(mUnkB0, req->mUnk1C, unk134));
+        MTask *iconAt = MCreateCallTask(mStatusIcons, data_ov000_02193094, func_ov000_0216f320(mUnkB0, req->mUnk1C, unk134));
+        MPoint from = func_ov000_0216f320(mUnkB0, req->mUnk18, unk134);
+        MPoint to = func_ov000_0216f320(mUnkB0, req->mUnk1C, unk134);
+        MTask *move = func_ov000_0216ff18(this, from, to, 30, 0, req->mUnk20, (int)this);
+        mSerial.AddTail(mMotion->CreatePlayTransfer(req->mUnk1C == 3 ? 10 : 9, 0), DinoSoundCreatePlaySeTask(0x49, 0), MCreateCallTask(mStatusIcons, data_ov000_0219305c, MPoint(1000, 0)), move, iconAt, barCoord, show);
+        mSerial.AddTail(mMotion->CreatePlayTransfer(func_ov000_0216f698(req->mUnk1C, unk134, mUnk159), 0));
+        mSerial.AddTail(((MMessageObserver *)req->mUnk0C)->CreatePostTask(new DinoBattleViewCreatureMoveResult(req->mUnk1C)));
+        break;
+    }
+    case 0x10028: {
+        DinoBattleViewCreatureCpuArrowUpdateSignal *sig = (DinoBattleViewCreatureCpuArrowUpdateSignal *)msg;
+        if (sig->mUnk0C == ((DinoBattleViewPlayer *)mUnkDC)->mUnkA8) {
+            return;
+        }
+        SetAdvantage(((DinoBattleViewPlayer *)mUnkDC)->GetOpponent()->FindCreatureByAC(sig->mUnk10));
+        break;
+    }
+    case 0x10029: {
+        DinoBattleViewCreatureAbilityRequest *req = (DinoBattleViewCreatureAbilityRequest *)msg;
+        if (req->mUnk10 != ((DinoBattleViewPlayer *)mUnkDC)->mUnkA8) {
+            SetAdvantage(((DinoBattleViewPlayer *)mUnkDC)->GetOpponent()->FindCreatureByAC(req->mUnk14));
+        }
+        if (req->mUnk14 != mUnkAC) {
+            break;
+        }
+        ClearFlag144(2);
+        u8 view3D = gDinoResource->GetBattleAdjustDefs()->unk170;
+        int hits = gDinoResource->GetAttackDef(req->mUnk18)->hitCount;
+        if (req->mUnk3C != 2 || req->mUnk39) {
+            for (int i = 0; i < hits; i++) {
+                MTask *wait = mMotion->CreateWaitStopTask();
+                mSerial.AddTail(mMotion->CreatePlayTransfer(6, 0), wait);
+            }
+        }
+        if (req->mUnk39 && view3D) {
+            MTask *timer = new MTimer(30);
+            mSerial.AddTail(new DBViewFocusLCDFrameTask(((DinoBattleViewPlayer *)mUnkDC)->mView->GetUnk108(), TRUE), timer);
+        }
+        mSerial.AddTail(mMotion->CreatePlayTransfer(3, 0));
+        if (view3D) {
+            int index = 0;
+            const DinoCreatureDef *def = gDinoResource->GetCreatureDef(mUnkA8);
+            if (req->mUnk18 == GetSpecialAttack()) {
+                index = CountAttacks() + 1;
+            } else {
+                for (u32 i = 0; i < CountAttacks(); i++) {
+                    if (req->mUnk18 == GetAttack(i)) {
+                        index = ((const u8 *)((u32)def + def->attackUnk78))[i];
+                        break;
+                    }
+                }
+            }
+            int damage[3];
+            DinoSplitDamage(damage, req->mUnk18, req->mUnk28);
+            MParallelTaskSet *together = new MParallelTaskSet(TRUE);
+            DinoSignalWait *wait = new DinoSignalWait(0x1002C, NULL, NULL, 1);
+            DinoBattleView *view = ((DinoBattleViewPlayer *)mUnkDC)->mView;
+            MTask *post = view->CreatePostTask(new DinoBattleViewCreatureAbility3DRequest(
+                (u32)(MMessageObserver *)wait, req->mUnk10, req->mUnk14, index, req->mUnk1C, req->mUnk20, req->mUnk24,
+                req->mUnk28, damage, req->mUnk2C, req->mUnk30, req->mUnk34, req->mUnk38, req->mUnk39, req->mUnk3A,
+                req->mUnk3C, req->mUnk40, req->mUnk44));
+            together->AddTail(wait);
+            together->AddTail(post);
+            mSerial.AddTail(together);
+            if (req->mUnk3A) {
+                MTask *timer = new MTimer(30);
+                mSerial.AddTail(new DBViewFocusLCDFrameTask(((DinoBattleViewPlayer *)mUnkDC)->mView->GetUnk108(), FALSE),
+                                timer);
+            }
+        }
+        mSerial.AddTail(((MMessageObserver *)req->mUnk0C)
+                            ->CreatePostTask(new DinoBattleViewCreatureAbilityResult(
+                                req->mUnk14, req->mUnk1C, req->mUnk28, req->mUnk20, req->mUnk18, req->mUnk30,
+                                req->mUnk34, req->mUnk38, req->mUnk24, req->mUnk44)));
+        break;
+    }
+    case 0x10042: {
+        DinoBattleViewEvolutionCreatureRequest *req = (DinoBattleViewEvolutionCreatureRequest *)msg;
+        if (req->mUnk10 != mUnkAC) {
+            break;
+        }
+        mUnkA8 = req->mUnk14;
+        func_ov000_0216fcb8(this, mUnkA8);
+        mUnkE8 = gDinoResource->GetBattleCreatureMotionPath(mUnkA8);
+        u32 mask = mFlags144;
+        mFlags144 = 0;
+        UpdateStatusColor(TRUE);
+        MMotion *flash = new MMotion(std::string(data_ov000_02193030[1]), (MSmartOam *)mUnkD8, 0, 1);
+        flash->SetPosition(mMotion->GetPosition());
+        flash->Show();
+        flash->GetUnit()->SetMode(1);
+        mParallel.AddTail(flash);
+        CreatureMotion *motion = mMotion;
+        int arg = motion->mArg;
+        mSerial.AddTail(DinoSoundCreatePlaySeTask(0x3B1, 0), motion->CreatePlayTransfer(11, 0),
+                        flash->CreatePlayTransfer(6, 0), new MTimer(60),
+                        new CreateCreatureMotionTask(&mMotion, this, mUnkE8.c_str(), (MSmartOam *)mUnkD8, arg),
+                        new SetCretureIconTask(&mMotion, mTasks11C[1], motion->GetPosition(), mUnkB0 == 1,
+                                               func_ov000_0216f698(mUnkB4, unk134, mUnk159)),
+                        MTaskExitTransfer::Create(flash), new SetCretureIconPriorityTask(&mMotion, 2, 3),
+                        new SetColorMaskTask(this, mask));
+        char buf[0x40];
+        OS_SPrintf(buf,
+                   gDinoResource->GetText(((DinoBattleViewPlayer *)mUnkDC)->GetUnkAC() == 0 ? data_0208a278 : data_0208a274),
+                   gDinoResource->GetCreatureText08(mUnkA8));
+        func_ov000_0218b4dc((DinoBattleViewActionInfoBar *)((DinoBattleViewPlayer *)mUnkDC)->mView->GetUnk104(), buf);
+        if (req->mUnk0C != 0) {
+            mSerial.AddTail(((MMessageObserver *)req->mUnk0C)->CreatePostTask(new DinoBattleViewEvolutionCreatureResult()));
+        }
+        return;
+    }
+    case 0x10044: {
+        DinoBattleViewCreatureCounterDamageRequest *req = (DinoBattleViewCreatureCounterDamageRequest *)msg;
+        if (req->mUnk10 != mUnkAC) {
+            break;
+        }
+        MTask *post = ((MMessageObserver *)req->mUnk0C)->CreatePostTask(new DinoBattleViewCreatureCounterDamageResult());
+        MTask *play = mMotion->CreatePlayTransfer(4, 0);
+        MTask *wait = mMotion->CreateWaitStopTask();
+        mSerial.AddTail(mMotion->CreatePlayTransfer(14, 0), wait, play, post);
+        break;
+    }
+    case 0x1007F: {
+        DinoBattleViewCreaturePlayAttackMotionRequest *req = (DinoBattleViewCreaturePlayAttackMotionRequest *)msg;
+        MTask *post =
+            ((MMessageObserver *)req->mUnk0C)->CreatePostTask(new DinoBattleViewCreaturePlayAttackMotionResult());
+        MTask *wait = mMotion->CreateWaitStopTask();
+        mSerial.AddTail(mMotion->CreatePlayTransfer(6, 0), wait, post);
+        break;
+    }
+    case 0x10099:
+        if (((DinoBattleViewCreatureActionUpdateSignal *)msg)->mUnk0C != mUnkAC) {
+            break;
+        }
+        // (falls through)
+    case 0x10027:
+        ClearAdvantage();
+        if (unk158) {
+            mUnk159 = TRUE;
+            unk158 = FALSE;
+            SetFlag144(5);
+            mMotion->Play(2, 0);
+        }
+        break;
+    case 0x10098: {
+        DinoBattleViewCreatureActionSignal *sig = (DinoBattleViewCreatureActionSignal *)msg;
+        if (sig->mUnk0C != GetUnkAC()) {
+            break;
+        }
+        if (sig->mUnk10) {
+            unk158 = TRUE;
+        } else {
+            unk158 = FALSE;
+            mUnk159 = FALSE;
+            ClearFlag144(5);
+        }
+        break;
+    }
+    case 0x1009A: {
+        DinoBattleViewCreatureUpdateColorRequest *req = (DinoBattleViewCreatureUpdateColorRequest *)msg;
+        if (req->mUnk10 != GetUnkAC()) {
+            return;
+        }
+        mMask148 = req->mUnk14;
+        UpdateStatusColor(TRUE);
+        if (req->mUnk0C != 0) {
+            ((MMessageObserver *)req->mUnk0C)->Post(new DinoBattleViewCreatureUpdateColorResult());
+        }
+        break;
+    }
+    case 0x1002D:
+        ClearFlag144(2);
+        break;
+    case 0x1002E:
+        break;
+    case 0x100A0: {
+        DinoBattleViewCreatureViewInfoMoveRequest *req = (DinoBattleViewCreatureViewInfoMoveRequest *)msg;
+        DinoBattleViewPlayer *player = (DinoBattleViewPlayer *)mUnkDC;
+        BOOL own = player->mUnkA8 == player->mView->mUnkE0->unkA8;
+        MParallelTaskSet *together = new MParallelTaskSet(TRUE);
+        MPoint to;
+        if (req->mUnk10) {
+            to = func_ov000_0216f434(mUnkB0, mUnkB4);
+            together->AddTail(((DinoBattleViewLifebar *)mUnkE0)
+                                  ->CreateCoordAnime(((DinoBattleViewLifebar *)mUnkE0)->GetPosition(),
+                                                     func_ov000_0216f600(mUnkB0, mUnkB4), 10, -1));
+        } else {
+            to = func_ov000_0216f320(mUnkB0, mUnkB4, own);
+            together->AddTail(((DinoBattleViewLifebar *)mUnkE0)
+                                  ->CreateCoordAnime(((DinoBattleViewLifebar *)mUnkE0)->GetPosition(),
+                                                     func_ov000_0216f4c0(mUnkB0, mUnkB4, own), 10, -1));
+        }
+        together->AddTail(func_ov000_0216ff18(this, GetCoord(), to, 10, -1, 0, 0));
+        mSerial.AddTail(together);
+        if (req->mUnk0C != 0) {
+            mSerial.AddTail(((MMessageObserver *)req->mUnk0C)->CreatePostTask(new DinoBattleViewCreatureViewInfoMoveResult()));
+        }
+        break;
+    }
+    case 0x10036:
+        mStatusIcons->HideIcons();
+        ((DinoBattleViewLifebar *)mUnkE0)->Hide();
+        break;
+    }
+}
+#pragma optimization_level reset
+
 void DinoBattleViewCreature::HideAll() {
     mStatusIcons->HideIcons();
     ((DinoBattleViewLifebar *)mUnkE0)->Hide();
@@ -534,8 +1170,12 @@ MPalAnime *DinoBattleViewCreature::CreatePalBlend(BOOL withBase, u16 color, int 
     return anime;
 }
 
+// (Through a u32 index, which keeps the game's i * 4 in the loop instead of a running pointer.)
+static inline u32 DinoAttackLevelAt(const u32 *levels, u32 i) {
+    return levels[i];
+}
+
 // The number of the creature's attacks its level allows.
-// NONMATCHING (and GetAttack): as DinoBattleModelCreature's, the game indexes the tables with i * 4 every time.
 u32 DinoBattleViewCreature::CountAttacks() {
     const DinoCreatureDef *def = gDinoResource->GetCreatureDef(mUnkA8);
     u32 count = 0;
@@ -543,7 +1183,7 @@ u32 DinoBattleViewCreature::CountAttacks() {
     if (i < def->attackCount) {
         const u32 *levels = (const u32 *) ((const u8 *) def + def->attackLevels);
         for (; i < def->attackCount; i++) {
-            if (levels[i] <= mLevel) {
+            if (DinoAttackLevelAt(levels, i) <= mLevel) {
                 count++;
             }
         }
@@ -555,7 +1195,7 @@ u32 DinoBattleViewCreature::CountAttacks() {
 u32 DinoBattleViewCreature::GetAttack(u32 index) {
     const DinoCreatureDef *def = gDinoResource->GetCreatureDef(mUnkA8);
     for (int i = 0; i < def->attackCount; i++) {
-        if (((const u32 *) ((const u8 *) def + def->attackLevels))[i] <= mLevel && index-- == 0) {
+        if (def->GetAttackLevel(i) <= mLevel && index-- == 0) {
             return ((const u32 *) ((const u8 *) def + def->attackIds))[i];
         }
     }
@@ -687,7 +1327,8 @@ extern "C" MMotion *func_ov000_02173d64(MSmartOam *oam, const std::string &name,
 }
 
 static inline int DinoLerp(int from, int to, int t, int n) {
-    return from + (to - from) * t / n;
+    int d = to - from;
+    return from + d * t / n;
 }
 
 static inline fx32 DinoFxMul(fx32 a, fx16 b) {
@@ -695,18 +1336,18 @@ static inline fx32 DinoFxMul(fx32 a, fx16 b) {
 }
 
 // Moves the motion from mFrom to mTo, wobbling around the way (the wobble grows for a second, then shrinks).
-// NONMATCHING: 92%, the game spills the duration (ours spills the start's y).
 void ShuffleMoveTask::Execute() {
     u32 frame = ++mFrame;
-    if (frame >= mDuration) {
+    int duration = mDuration;
+    if (frame >= duration) {
         mMotion->SetPosition(mTo);
         Exit();
         return;
     }
     int fromY = mFrom.y;
     int fromX = mFrom.x;
-    int y = DinoLerp(fromY, mTo.y, frame, mDuration);
-    int x = DinoLerp(fromX, mTo.x, frame, mDuration);
+    int y = DinoLerp(fromY, mTo.y, frame, duration);
+    int x = DinoLerp(fromX, mTo.x, frame, duration);
     if (mRadius != 0 || frame < 60) {
         mRadius += frame < 60 ? 0xC00 : -0xC00;
     }

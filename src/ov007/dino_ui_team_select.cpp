@@ -1,5 +1,4 @@
 // DinoUiTeamSelect.
-// NONMATCHING: DinoUiTeamSelect::Idle (an extra cmp on the new menu's null check).
 
 // Derived destructors have their bases' destructor bodies inlined; auto-inlining the ones defined above does that.
 #pragma auto_inline on
@@ -70,7 +69,11 @@ inline DinoUiTeamSelectTeamButton::DinoUiTeamSelectTeamButton(DinoUiTeamSelectMe
 
 // The three saved teams (a name, a button and an empty mark each), the current team's mark, the cursor, the team
 // details and, for a battle, the horider level's message.
-// NONMATCHING: stack slots only (the game's hoisted &mParallel is below the loop's spills; our block-local is above).
+// (The loop's last AddTail goes through a block-local declared late, putting the hoisted &mParallel below the team
+// button's temporaries as in the game.)
+static inline MTaskSet *TeamSelectParallel(DinoUiTeamSelectMenu *menu) {
+    return &menu->mParallel;
+}
 #pragma opt_common_subs off
 void DinoUiTeamSelectMenu::OnStart() {
     SetLinkFallback(1);
@@ -83,12 +86,11 @@ void DinoUiTeamSelectMenu::OnStart() {
     MFont *nameFont = gDinoResource->CreateFont24(0, 2, 1);
     MFont *labelFont = gDinoResource->CreateFont24(0, 3, 0);
     for (int i = 0; i < 3; i++) {
-        MTaskSet *tasks = &mParallel;
         mNames[i] = new DinoUiPartsTeamIndicator(data_ov007_02192414[i] + data_ov007_02192318.labelOffset, nameFont);
-        tasks->AddTail(mNames[i]);
+        TeamSelectParallel(this)->AddTail(mNames[i]);
         mLabels[i] = new MIndicator(new MObjCanvas(gCurrentDisplay, MPoint(0xC0, 0x20), data_020b5870, TRUE),
                                     labelFont, 0);
-        tasks->AddTail(mLabels[i]);
+        TeamSelectParallel(this)->AddTail(mLabels[i]);
         mLabels[i]->SetPosition(data_ov007_02192414[i] + data_ov007_02192318.labelOffset);
         mLabels[i]->SetPriority(3);
         mTeams[i] = new DinoUiTeamSelectTeamButton(this, data_ov007_02192414[i] + data_ov007_02192318.buttonOffset,
@@ -99,6 +101,7 @@ void DinoUiTeamSelectMenu::OnStart() {
         mUnkEC[i]->SetPriority(3);
         mUnkEC[i]->Play(1, 0);
         mUnkEC[i]->Hide();
+        MTaskSet *tasks = TeamSelectParallel(this);
         tasks->AddTail(mUnkEC[i]);
     }
     RefreshTeams();
@@ -284,8 +287,10 @@ void DinoUiTeamSelect::Idle() {
     gLcd->VSyncNow();
     gLcd->SetBottomDisplay(gLcd->mSub);
     gCurrentDisplay = gLcd->GetBottomDisplay();
-    gLcd->GetTopDisplay()->mBright->Reset();
-    gLcd->GetBottomDisplay()->mBright->Reset();
+    MDisplay *top = gLcd->GetTopDisplay();
+    top->mBright->Reset();
+    MDisplay *bottom = gLcd->GetBottomDisplay();
+    bottom->mBright->Reset();
     MTask *exit = MTaskExitTransfer::Create(this);
     MTask *menu = new DinoUiTeamSelectMenu((int *)mResult, mUnk78, mUnk79);
     MSerialTaskSet *serial = &mSerial;

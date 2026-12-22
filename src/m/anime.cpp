@@ -7,7 +7,6 @@
 // base * (base / denom)^n
 static inline int EasePow(int base, u32 n, int denom) {
     int v = base;
-
     for (u32 i = 0; i < n; i++) {
         v = v * base / denom;
     }
@@ -22,12 +21,6 @@ void MAnime::Reset() {
 }
 
 void MAnime::Execute() {
-    int last;
-    int step;
-    int max;
-    int count;
-    int ease;
-
     if (!mStarted) {
         Reset();
     }
@@ -45,40 +38,48 @@ void MAnime::Execute() {
         }
         mFinished = TRUE;
     }
-    last = mLastStep;
-    count = mSteps;
-    max = count - 1;
-    step = (int)(mFrame * max) / (int)mDuration;
-    ease = mEase;
+    int last = mLastStep;
+    u32 count = mSteps;
+    int max = count - 1;
+    int step = (int)(max * mFrame) / (int)mDuration;
+    int ease = mEase;
     if (ease != 0) {
         if (ease > 10) {
-            u32 half = (u32)count >> 1;
+            int half = (u32)count >> 1;
             if ((u32)step < half) {
-                step = EasePow(step, ease - 10, half - 1);
+                u32 n = ease - 10;
+                step = EasePow(step, n, half - 1);
             } else {
+                u32 n = ease - 10;
                 int rest = max - half;
-                int v = EasePow(rest - (step - (int)half), ease - 10, rest);
+                u32 v = EasePow(rest - (step - (int)half), n, rest);
                 step = half + (rest - v);
             }
         } else if (ease < -10) {
             u32 half = (u32)count >> 1;
             if ((u32)step < half) {
+                u32 n = -(10 + ease);
                 int end = half - 1;
-                int v = EasePow(end - step, -(ease + 10), end);
+                int b = end - step;
+                int v = EasePow(b, n, end);
                 step = (half - 1) - v;
             } else {
-                int v = EasePow(step - (int)half, -(ease + 10), max - half);
+                u32 n = -(10 + ease);
+                const int b = step - (int)half;
+                int d = max - half;
+                int v = EasePow(b, n, d);
                 step = half + v;
             }
         } else if (ease > 0) {
             step = EasePow(step, ease, max);
         } else {
-            step = max - EasePow(max - step, -ease, max);
+            u32 n = -ease;
+            step = max - EasePow(max - step, n, max);
         }
     }
     mLastStep = step;
-    if (step != last) {
-        Apply(step);
+    if (mLastStep != last) {
+        Apply(mLastStep);
     }
 }
 
@@ -107,12 +108,14 @@ void MFx32ValueAnime::Apply(int step) {
     }
 }
 
+// labs through an inline wrapper (like MSL std::abs(long)): its result is a register value copied into
+// std::max's temps, not a temp of its own.
+static inline long LAbs(long n) { return labs(n); }
+
 MPointAnime::MPointAnime(MPoint from, MPoint to) {
     mFrom = from;
     mTo = to;
-    long dy = labs(from.y - to.y);
-    long dx = labs(from.x - to.x);
-    mSteps = std::max<int>(dx, dy) + 1;
+    mSteps = std::max<long>(LAbs(from.x - to.x), LAbs(from.y - to.y)) + 1;
     mDeltaX = ((to.x - from.x) << 16) / (mSteps - 1);
     mDeltaY = ((to.y - from.y) << 16) / (mSteps - 1);
 }
@@ -145,12 +148,8 @@ void MFx32PointAnime::Apply(int step) {
 MRectAnime::MRectAnime(MRect from, MRect to) {
     mFrom = from;
     mTo = to;
-    long b = labs(from.bottom - to.bottom);
-    long r = labs(from.right - to.right);
-    const int &m1 = std::max<int>(r, b);
-    long t = labs(from.top - to.top);
-    long l = labs(from.left - to.left);
-    mSteps = std::max(std::max<int>(l, t), m1) + 1;
+    mSteps = std::max(std::max<long>(LAbs(from.left - to.left), LAbs(from.top - to.top)),
+                      std::max<long>(LAbs(from.right - to.right), LAbs(from.bottom - to.bottom))) + 1;
     mDelta[0] = ((to.left - from.left) << 16) / (mSteps - 1);
     mDelta[1] = ((to.top - from.top) << 16) / (mSteps - 1);
     mDelta[2] = ((to.right - from.right) << 16) / (mSteps - 1);

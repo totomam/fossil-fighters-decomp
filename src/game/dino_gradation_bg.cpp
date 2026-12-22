@@ -1,12 +1,15 @@
 // DinoGradationBg.
+#pragma ipa file  // (the clamp limits are file statics; the game reads them through the .data anchor)
 
 #include <algorithm>
 #include "game/dino_gradation_bg.h"
 #include "m/display.h"
 #include "nitro/mi.h"
 
-// The 255s the brighter table's channels are clamped to (r, b, g).
-extern u32 data_020b5e14[3];
+// The 255s the brighter table's channels are clamped to; ipa lays them out r, b, g (0x020b5e14..1c).
+static u32 sLimitB = 255;
+static u32 sLimitG = 255;
+static u32 sLimitR = 255;
 
 DinoGradationBg::DinoGradationBg(MDisplay *display) {
     mDisplay = display;
@@ -18,32 +21,17 @@ DinoGradationBg::DinoGradationBg(MDisplay *display) {
     mRaster->SetFlipOnVBlank(TRUE);
 }
 
-// NONMATCHING: register allocation (the game keeps the red accumulator on the stack and blue in lr) and 8 bytes.
+// Blends each raster line from (r0, g0, b0) to (r1, g1, b1); the back table is 4 brighter, clamped to 255.
 void DinoGradationBg::SetGradation(int r0, int g0, int b0, int r1, int g1, int b1) {
-    int rAcc = 0;
-    int gAcc = 0;
-    int bAcc = 0;
-    u32 i;
-
-    for (i = 0; i < M_RASTER_LINES; i++) {
-        u32 r4;
-        u32 b4;
-        u32 g4;
+    int i;
+    for (i = 0; (u32)i < M_RASTER_LINES; i++) {
         int t = M_RASTER_LINES - i;
-        u32 r = (u32)(0x155 * (r0 * t + rAcc)) >> 16;
-        u32 g = (u32)(0x155 * (g0 * t + gAcc)) >> 16;
-        u32 b = (u32)(0x155 * (t * b0 + bAcc)) >> 16;
-        mFront[i] = (r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10);
-        g4 = g + 4;
-        const u32 &gc = std::min(g4, data_020b5e14[2]);
-        b4 = b + 4;
-        const u32 &bc = std::min(b4, data_020b5e14[1]);
-        r4 = r + 4;
-        const u32 &rc = std::min(r4, data_020b5e14[0]);
-        mBack[i] = (rc >> 3) | ((gc >> 3) << 5) | ((bc >> 3) << 10);
-        rAcc += r1;
-        gAcc += g1;
-        bAcc += b1;
+        u32 r = (u32)(0x155 * (r0 * t + r1 * i)) >> 16;
+        u32 g = (u32)(0x155 * (g0 * t + g1 * i)) >> 16;
+        u32 b = (u32)(0x155 * (b0 * t + b1 * i)) >> 16;
+        mFront[i] = (r >> 3) | (((b >> 3) << 10) | ((g >> 3) << 5));
+        mBack[i] = (std::min(r + 4, sLimitR) >> 3) |
+                   (((std::min(b + 4, sLimitB) >> 3) << 10) | ((std::min(g + 4, sLimitG) >> 3) << 5));
     }
 }
 

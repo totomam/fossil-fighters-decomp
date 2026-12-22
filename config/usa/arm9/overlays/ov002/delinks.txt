@@ -17,7 +17,8 @@ src/ov002/dino_cleaning_status.cpp:
     .text       start:0x0215b118 end:0x0215b584
 
 src/ov002/dino_cleaning_score.cpp:
-    .text       start:0x0215bc18 end:0x0215c2f8
+    .text       start:0x0215b584 end:0x0215c2f8
+    .init       start:0x0216383c end:0x02163934
 
 src/ov002/dino_cleaning_blower.cpp:
     .text       start:0x0215c86c end:0x0215c998
@@ -29,6 +30,7 @@ src/ov002/dino_cleaning_xray.cpp:
 
 src/ov002/dino_cleaning_hammer.cpp:
     .text       start:0x0215caac end:0x0215d82c
+    .init       start:0x02163af8 end:0x02163bb8
 
 src/ov002/dino_cleaning_drill.cpp:
     .text       start:0x0215d82c end:0x0215e370
@@ -73,9 +75,13 @@ src/ov002/dino_cleaning_image.cpp:
     .text       start:0x02158b5c end:0x02159990
     .init       start:0x021637bc end:0x0216383c
 
-src/ov002/dino_cleaning.cpp:
-    .text       start:0x0215f218 end:0x021632c4
+src/ov002/dino_cleaning_kaseki_rock.cpp:
+    .text       start:0x0215f218 end:0x02160324
     .init       start:0x02163d10 end:0x02163d80
+
+src/ov002/dino_cleaning.cpp:
+    .text       start:0x02160324 end:0x021632c4
+    .init       start:0x02163d80 end:0x02163e00
 
 src/ov002/dino_cleaning_image_view.cpp:
     .text       start:0x02159990 end:0x0215b118

@@ -28,6 +28,7 @@
 #include "m/text_codec.h"
 #include "game/dino_sound.h"
 #include "m/input.h"
+#include "game/dino_common_font.h"
 
 // The TU's pooled strings.
 extern "C" struct {
@@ -39,8 +40,8 @@ extern "C" const u32 data_0208ad9c;     // the town map's help text
 
 inline TownMapIcon::TownMapIcon(MSmartOam *oam) : MProcess(NULL) {
     for (int i = 0; i < 2; i++) {
-        MMotion *&motion = (mMotions[i] = new MMotion(std::string(data_ov001_0216a8e4.mIconPath), oam, 0, 1));
-        motion->Show();
+        mMotions[i] = new MMotion(std::string(data_ov001_0216a8e4.mIconPath), oam, 0, 1);
+        mMotions[i]->Show();
         mMotions[i]->SetPriority(3);
         mMotions[i]->SetAnchor(i);
         mMotions[i]->Play(i ? 4 : 2, 0);
@@ -49,7 +50,7 @@ inline TownMapIcon::TownMapIcon(MSmartOam *oam) : MProcess(NULL) {
     mMotions[1]->GetUnit()->SetMode(1);
 }
 
-// NONMATCHING: in the icon's loop the game keeps this + i * 4 (not &mMotions[i]) across the path string's destructor.
+// NONMATCHING: in the icon's loop the game spills this + i * 4 across the path string's destructor (ours recomputes it).
 DinoFieldTownMap::DinoFieldTownMap(DinoField *field, u32 map) : MProcess(gLcd->GetTopDisplay()) {
     mPicture = NULL;
     mField = field;
@@ -70,7 +71,7 @@ DinoFieldTownMap::DinoFieldTownMap(DinoField *field, u32 map) : MProcess(gLcd->G
         oam->SetUnk1C(1);
         mIcon = new TownMapIcon(oam);
         mIcons->AddTail(mIcon);
-        mBlinks = new MParallelTaskSet();
+        mBlinks = new MSerialTaskSet();
         mParallel.AddTail(mIcons, mBlinks, oam);
         MBlend *blend = gLcd->mSub->mBlend;
         blend->SetMode(1);
@@ -143,11 +144,16 @@ void DinoFieldTownMapManager::CameraUnk0(u32 map) {
 
 // The TU's pooled pointer-to-member constants (see menu.cpp).
 extern "C" struct {
-    u8 unk00[0xC];
+    u8 unk00[0x4];
+    const char *mDigitPath;     // 0x04
+    const char *mPicturePath;   // 0x08
     void (DinoFieldDance::*TimeUp_0C)();  // 0x0C
     void (DinoFieldDance::*Done_14)();    // 0x14
     void (DinoFieldDance::*Start_1C)();   // 0x1C
+    void (DinoFieldDance::*StatePlay_24)(); // 0x24
 } data_ov001_0216a814;
+// The time digits' positions (from the screen's centre).
+extern "C" const MPoint data_ov001_0216a860[4];
 
 // A step of the dance: its tempo, its sound and an event to run (0 for none).
 struct DinoDanceStep {
@@ -157,9 +163,11 @@ struct DinoDanceStep {
 };
 // The dance's file: steps and timed events.
 struct DinoDanceFile {
-    u8 unk00[8];
+    u32 unk00;
+    u32 time;           // 0x04: the time allowed, in frames
     u32 beat;           // 0x08
-    u8 unk0C[0x14 - 0xC];
+    u32 dancerCount;    // 0x0C
+    u32 dancerOffset;   // 0x10: the dancers' chara ids
     u32 stepCount;      // 0x14
     u32 stepOffset;     // 0x18: DinoDanceStep entries
     u32 eventCount;     // 0x1C
@@ -212,6 +220,60 @@ void DinoFieldDance::ShowMessage(u32 priority, u32 id) {
     mTalk->Print(std::string(text));
     mUnkE0->AddTail(mTalk);
     mUnkDC->AddTail(mTalk->CreateWaitStartTask());
+}
+
+// (Casting inside an inline keeps push_back's two flag bytes in the game's slots.)
+static inline void DinoDancePush(std::vector<MTask *> &v, DinoFieldChara *const &chara) {
+    v.push_back((MTask *const &)chara);
+}
+
+// (A non-member inline: the digit loop's &mParallel takes the game's spill slot.)
+static inline MTaskSet *DinoDanceParallel(DinoFieldDance *dance) {
+    return &dance->mParallel;
+}
+
+// Sets the dance up: its dancers, the time display and a blinking start.
+void DinoFieldDance::Start() {
+    mFont = new DinoCommonFont(0, 0, 0);
+    mFont->AddRef();
+    mPicture = MPictureFile(std::string(data_ov001_0216a814.mPicturePath), 0);
+    for (u32 i = 0; i < ((const DinoDanceFile *)mDance.Get())->dancerCount; i++) {
+        const DinoDanceFile *file = (const DinoDanceFile *)mDance.Get();
+        DinoFieldChara *chara = mField->GetChara(((const u32 *)((const u8 *)file + file->dancerOffset))[i]);
+        if (chara != NULL) {
+            DinoDancePush(mUnkA4, chara);
+            chara->CacheMotion(9);
+        }
+    }
+    MInputHub *hub = new MSingleInputHub(1);
+    hub->EnableTouch();
+    mParallel.AddTail(hub);
+    mInput = hub->GetInput(0);
+    mOam = new MSmartOam(gLcd->GetBottomDisplay(), 5, 0, 1);
+    for (u32 i = 0; i < 4; i++) {
+        MTaskSet *parallel = DinoDanceParallel(this);
+        mTimeDigits[i] = new MMotion(std::string(data_ov001_0216a814.mDigitPath), mOam, 0, 1);
+        mTimeDigits[i]->SetPriority(2);
+        mTimeDigits[i]->SetAnchor(1);
+        mTimeDigits[i]->SetPosition(data_ov001_0216a860[i] + MPoint(128, 96));
+        mTimeDigits[i]->Show();
+        parallel->AddTail(mTimeDigits[i]);
+    }
+    mParallel.AddTail(mOam);
+    mUnkDC = new MSerialTaskSet;
+    mUnkE0 = new MParallelTaskSet;
+    GetParallel()->AddTail(mUnkDC, mUnkE0);
+    mStep = 0;
+    mFrame = 0;
+    mHold = 0;
+    mStepFrames = 0;
+    mTime = ((const DinoDanceFile *)mDance.Get())->time;
+    mPriority = 0;
+    ShowTime();
+    for (u32 i = 0; i < 6; i++) {
+        GetSerial()->AddTail(mOam->CreateHideTransfer(), new MTimer(10), mOam->CreateShowTransfer(), new MTimer(10));
+    }
+    mState = data_ov001_0216a814.StatePlay_24;
 }
 
 void DinoFieldDance::StatePlay() {

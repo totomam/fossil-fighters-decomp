@@ -9,6 +9,7 @@
 #include "m/input.h"
 #include "m/motion.h"
 #include "m/archive.h"
+#include "m/resource.h"
 #include "game/help.h"
 
 class DinoUiFieldMenuFraction;
@@ -33,11 +34,18 @@ struct DinoUiOrganizationLayout {
     int slotColumnY;    // 0x4C
     int slotRowX;       // 0x50: to the next row
     int slotRowY;       // 0x54
+    MPoint numberOffset;    // 0x58: of a slot's number
+    u8 unk60[0x78 - 0x60];
+    MPoint sortPos;     // 0x78: the first sort button
 };
 
 // More of the screen's positions (filled in at start).
 struct DinoUiOrganizationLayout2 {
-    u8 unk00[0x30];
+    MPoint sortStep;            // 0x00: to the next sort button
+    MPoint buttonPos;           // 0x08: the back and OK buttons' (one at a time)
+    MPoint pageLPos;            // 0x10
+    MPoint pageRPos;            // 0x18
+    u8 unk20[0x30 - 0x20];
     MPoint memberMenuOffset;    // 0x30: from the member's medal
     MPoint nameOffset;          // 0x38: of the creature's name from its medal or slot
     MPoint cursorOffset;        // 0x40: of the cursor's frame on a medal or slot
@@ -80,6 +88,7 @@ public:
     void PlaceMember(int member);
     void RemoveListLinks();
     void UpdateDetails(u8 index);
+    void SetHelpMode(int mode);
     void TabLeft();
     void TabRight();
     BOOL InTeam(u32 id);
@@ -97,6 +106,7 @@ public:
     void Leave();
     void SelectMember(int index);
     void RemoveMember();
+    MTask *CreateRevertTasks(DinoTeam *saved);
     // Where the creature is in the list (the list's size if it isn't there).
     int FindCreature(u8 id) {
         int i;
@@ -137,7 +147,7 @@ public:
     std::vector<u32> mByUnk88;          // 0x1C4
     std::vector<u32> mByLevel;          // 0x1D0
     std::vector<u32> mByFunc_02031104;    // 0x1DC
-    std::vector<u32> mByFunc_0D;          // 0x1E8
+    std::vector<u32> mByUnk0D;          // 0x1E8
     int mPage;                          // 0x1F4
     int mLastPage;                      // 0x1F8
     u8 mTab;                            // 0x1FC
@@ -155,16 +165,17 @@ public:
     u8 mUnk23E;                         // 0x23E
     u8 unk23F;
     std::vector<MMotionFile> mMotions;  // 0x240
-    u32 mUnk24C[2];                     // 0x24C
+    MTaskSet *mUnk24C;                  // 0x24C: the details' help areas
+    MTaskSet *mUnk250;                  // 0x250: the buttons' help areas
     u8 mUnk254;                         // 0x254
     u8 mUnk255;                         // 0x255
     u8 unk256[2];
     DinoUiPartsTeamTech *mTeamTech;     // 0x258
-    struct {
-        MArchivePtr archive;
-        MArchiveFile file;
-    } mArchive;                         // 0x25C
-    u8 unk26C[0x2B0 - 0x26C];
+    MResource<DinoKasekiDefs> mKasekiDefs;  // 0x25C
+    DinoHelpDummyItem *mHelp26C;        // 0x26C: help areas on the top screen
+    DinoHelpDummyItem *mHelp270;        // 0x270
+    DinoHelpDummyItem *mPageHelps[9];   // 0x274: the details page's help areas
+    DinoHelpDummyItem *mHelps[6];       // 0x298
     u8 mListLinked;                     // 0x2B0
     u8 mSlotsLinked;                    // 0x2B1
 };
@@ -185,6 +196,7 @@ public:
 
 class DinoUiOrganizationOKButton : public DinoUiOrganizationMenuItem {
 public:
+    DinoUiOrganizationOKButton(DinoUiOrganizationMenu *owner);
     virtual ~DinoUiOrganizationOKButton();
     virtual void OnFocusChanged(BOOL focused);
     virtual void OnDecide();
@@ -192,6 +204,7 @@ public:
 
 class DinoUiOrganizationBackButton : public DinoUiOrganizationMenuItem {
 public:
+    DinoUiOrganizationBackButton(DinoUiOrganizationMenu *owner);
     virtual ~DinoUiOrganizationBackButton();
     virtual void OnFocusChanged(BOOL focused);
     virtual void OnDecide();
@@ -199,12 +212,14 @@ public:
 
 class DinoUiOrganizationPageLButton : public DinoUiOrganizationMenuItem {
 public:
+    DinoUiOrganizationPageLButton(DinoUiOrganizationMenu *owner);
     virtual ~DinoUiOrganizationPageLButton();
     virtual void OnDecide();
 };
 
 class DinoUiOrganizationPageRButton : public DinoUiOrganizationMenuItem {
 public:
+    DinoUiOrganizationPageRButton(DinoUiOrganizationMenu *owner);
     virtual ~DinoUiOrganizationPageRButton();
     virtual void OnDecide();
 };

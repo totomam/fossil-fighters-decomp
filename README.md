@@ -2,18 +2,18 @@
 
 **Work in progress.** This project is recreating the source code of ***Fossil Fighters*** (Nintendo DS, 2009) by hand, so that it compiles back into a byte-identical ROM.
 
-**This repository contains no game assets and no ROM data files.** It holds hand-written C, symbol and address maps, and build scripts. It does contain some original game instructions: functions that do not match yet are kept as mwcc `asm` functions or `dcd` words with the game's own instructions (152 `asm` functions in 34 files and 140 `dcd` lines, as of writing). To build, you need your own copy of the game: the build extracts everything else from it.
+**This repository contains no game assets and no ROM data files.** It holds hand-written C, symbol and address maps, and build scripts. It does contain some original game instructions: functions that do not match yet are kept as mwcc `asm` functions or `dcd` words with the game's own instructions (157 `asm` functions in 37 files and 140 `dcd` lines, as of writing). To build, you need your own copy of the game: the build extracts everything else from it.
 
 | | |
 |---|---|
 | Target | Fossil Fighters (USA), `YKHE`, SHA-1 `8148a65040b5085337b76e6051601da1b1fc28ef` |
 | Functions | 11,777 found across ARM9 main, ITCM and 8 overlays |
-| Linked from our C | 932 functions, 73,748 of 1,414,368 code bytes (5.2%), in the 112 of 393 source files marked `complete` in `delinks.txt`: the `complete` files are linked from the object our C compiles to and are checked byte-for-byte |
-| Matching in partial files | 10,114 of the 10,799 functions in the other 281 files compile to the game's bytes (objdiff), but those files still link the original bytes until the whole file matches (268 `NONMATCHING` markers remain in 125 files; some matching bodies are `asm` fallbacks). Includes the `M` engine library, much of the NitroSDK, NitroSystem, MSL and MW runtime, and large parts of the game |
+| Linked from our C | 936 functions, 74,032 of 1,414,368 code bytes (5.2%), in the 117 of 401 source files marked `complete` in `delinks.txt`: the `complete` files are linked from the object our C compiles to and are checked byte-for-byte |
+| Matching in partial files | At least 10,114 functions in the other 284 files compile to the game's bytes (objdiff), but those files still link the original bytes until the whole file matches (151 `NONMATCHING` markers remain in 94 files; some matching bodies are `asm` fallbacks). The 10,114 was counted before the December 2026 upstream sync and needs a build with the ROM to recount. Includes the `M` engine library, much of the NitroSDK, NitroSystem, MSL and MW runtime, and large parts of the game |
 | Named | 10,961 functions, incl. the NitroSDK/NitroSystem/MSL functions found by `tools/sdk_names` and the destructors and virtuals named from the RTTI |
 | Compiler | Metrowerks CodeWarrior for ARM 2.0 (`mwccarm`), NitroSDK 4.0 |
 
-Progress figures: `python3 tools/progress.py` (after `ninja partial objdiff.json`; `--no-objdiff` for the delinks-only part). The table figures equal its output.
+Progress figures: `python3 tools/progress.py` (after `ninja partial objdiff.json`; `--no-objdiff` for the delinks-only part). The table figures equal its output, except the partial-file count as noted.
 
 ## Building
 
@@ -31,7 +31,7 @@ Works on macOS (Apple Silicon or Intel) and Linux; Windows should work but is un
    ninja
    ```
 
-`ninja` extracts the ROM, splits its code into objects, compiles everything in `src/`, links, checks every module byte-for-byte (for the 281 partial files this only proves the original bytes were relinked unchanged, since they are not yet linked from our C), builds `build/ff_usa.nds` and verifies its SHA-1. A clean build takes a few seconds.
+`ninja` extracts the ROM, splits its code into objects, compiles everything in `src/`, links, checks every module byte-for-byte (for the 284 partial files this only proves the original bytes were relinked unchanged, since they are not yet linked from our C), builds `build/ff_usa.nds` and verifies its SHA-1. A clean build takes a few seconds.
 
 Other targets: `ninja check` (module check only), `ninja objdiff.json` (config for [objdiff](https://github.com/encounter/objdiff) and decomp.me scratches).
 

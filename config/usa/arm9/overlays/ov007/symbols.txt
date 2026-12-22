@@ -163,7 +163,7 @@ _ZN22DinoUiOrganizationMenu10CreateSlotEi kind:function(thumb,size=0x288) addr:0
 _ZN22DinoUiOrganizationMenu10PlaceSlotsEv kind:function(thumb,size=0xfc) addr:0x0217ce18
 _ZN22DinoUiOrganizationMenu12RestoreFocusEv kind:function(thumb,size=0x74) addr:0x0217cf14
 _ZN22DinoUiOrganizationMenu4BackEv kind:function(thumb,size=0x238) addr:0x0217cf88
-func_ov007_0217d1c0 kind:function(thumb,size=0x388) addr:0x0217d1c0
+_ZN22DinoUiOrganizationMenu17CreateRevertTasksEP8DinoTeam kind:function(thumb,size=0x388) addr:0x0217d1c0
 _ZN22DinoUiOrganizationMenu7ConfirmEv kind:function(thumb,size=0x2cc) addr:0x0217d548
 _ZN22DinoUiOrganizationMenu8LoadPageEv kind:function(thumb,size=0xf4) addr:0x0217d814
 _ZN22DinoUiOrganizationMenu9PageRightEv kind:function(thumb,size=0x54) addr:0x0217d908
@@ -189,7 +189,7 @@ _ZN22DinoUiOrganizationMenu15RemoveSlotLinksEv kind:function(thumb,size=0x78) ad
 _ZN22DinoUiOrganizationMenu9LinkSlotsEv kind:function(thumb,size=0x94) addr:0x0217e7d4
 _ZN22DinoUiOrganizationMenu13UpdateDetailsEh kind:function(thumb,size=0x132a) addr:0x0217e868
 .L_0217fb8c kind:label(thumb) addr:0x0217fb8c local
-func_ov007_0217fb94 kind:function(thumb,size=0x6c0) addr:0x0217fb94
+_ZN22DinoUiOrganizationMenu11SetHelpModeEi kind:function(thumb,size=0x6c0) addr:0x0217fb94
 _ZN22DinoUiOrganizationMenu14UpdateTeamTechEv kind:function(thumb,size=0x60) addr:0x02180254
 _ZN36DinoUiOrganizationMenuBlendResetTask7ExecuteEv kind:function(thumb,size=0x4c) addr:0x021802b4
 _ZN26DinoUiOrganizationMenuItem7GetRectEv kind:function(thumb,size=0xa) addr:0x02180300
@@ -461,14 +461,14 @@ _ZN22DinoUiReviveStatusMenu7OnFocusEP9MMenuItem kind:function(thumb,size=0x12c) 
 _ZN22DinoUiReviveStatusMenu8OnDecideEP9MMenuItem kind:function(thumb,size=0x28) addr:0x021880a8
 _ZN22DinoUiReviveStatusMenu6FadeInEv kind:function(thumb,size=0x204) addr:0x021880d0
 _ZN22DinoUiReviveStatusMenu5LeaveEv kind:function(thumb,size=0x1b0) addr:0x021882d4
-func_ov007_02188484 kind:function(thumb,size=0x388) addr:0x02188484
-func_ov007_0218880c kind:function(thumb,size=0x3bc) addr:0x0218880c
+_ZN22DinoUiReviveStatusMenu17PlayLevelUpEffectEv kind:function(thumb,size=0x388) addr:0x02188484
+_ZN22DinoUiReviveStatusMenu15ShowStatChangesEv kind:function(thumb,size=0x3bc) addr:0x0218880c
 _ZN22DinoUiReviveStatusMenu18ShowLearnedAttacksEv kind:function(thumb,size=0x238) addr:0x02188bc8
 _ZN22DinoUiReviveStatusMenu6SetTabEh kind:function(thumb,size=0xf0) addr:0x02188e00
 _Z15MCreateCallTaskI22DinoUiReviveStatusMenuS0_hEP5MTaskPT_MT0_FvT1_ES6_ kind:function(thumb,size=0x40) addr:0x02188ef0
 _ZN22DinoUiReviveStatusMenu7SetPageEh kind:function(thumb,size=0x44) addr:0x02188f30
 _ZN22DinoUiReviveStatusMenu13OnBackDecidedEv kind:function(thumb,size=0x1fc) addr:0x02188f74
-func_ov007_02189170 kind:function(thumb,size=0x13ce) addr:0x02189170
+_ZN22DinoUiReviveStatusMenu10RefreshTabEv kind:function(thumb,size=0x13ce) addr:0x02189170
 .L_0218a538 kind:label(thumb) addr:0x0218a538 local
 _ZN22DinoUiReviveStatusLoopC1Emm kind:function(thumb,size=0x20) addr:0x0218a540
 _ZN22DinoUiReviveStatusLoop4IdleEv kind:function(thumb,size=0xe8) addr:0x0218a560
@@ -551,16 +551,16 @@ _ZThn136_N26DinoUiTeamSelectTeamButton10GetDisplayEv kind:function(thumb,size=0x
 _ZThn136_N26DinoUiTeamSelectTeamButton7GetRectEv kind:function(thumb,size=0x1c) addr:0x0218bd88
 _ZThn136_N26DinoUiTeamSelectTeamButtonD1Ev kind:function(thumb,size=0x1c) addr:0x0218bda4
 __sinit_dino_ui_atm.cpp kind:function(thumb,size=0x2d0) addr:0x0218bdc0
-__sinit_ov007_0218c090 kind:function(thumb,size=0x3e8) addr:0x0218c090
-__sinit_ov007_0218c478 kind:function(thumb,size=0x298) addr:0x0218c478
-__sinit_ov007_0218c710 kind:function(thumb,size=0xc0) addr:0x0218c710
-__sinit_ov007_0218c7d0 kind:function(thumb,size=0xd4) addr:0x0218c7d0
+__sinit_dino_ui_organization_menu.cpp kind:function(thumb,size=0x3e8) addr:0x0218c090
+__sinit_ov007_0218c478.cpp kind:function(thumb,size=0x298) addr:0x0218c478
+__sinit_dino_ui_keyboard.cpp kind:function(thumb,size=0xc0) addr:0x0218c710
+__sinit_dino_ui_revive_status_menu.cpp kind:function(thumb,size=0xd4) addr:0x0218c7d0
 __sinit_dino_ui_team_select.cpp kind:function(thumb,size=0x84) addr:0x0218c8a4
 .p__sinit_ov007_0218bdc0 kind:data(word) addr:0x0218c928
 .p__sinit_ov007_0218c090 kind:data(word) addr:0x0218c92c
 .p__sinit_ov007_0218c478 kind:data(word) addr:0x0218c930
 .p__sinit_ov007_0218c710 kind:data(word) addr:0x0218c934
-.p__sinit_ov007_0218c7d0 kind:data(word) addr:0x0218c938
+.p__sinit_dino_ui_revive_status_menu.cpp kind:data(word) addr:0x0218c938
 .p__sinit_ov007_0218c8a4 kind:data(word) addr:0x0218c93c
 data_ov007_0218c960 kind:data(any) addr:0x0218c960
 data_ov007_0218c9e0 kind:data(any) addr:0x0218c9e0

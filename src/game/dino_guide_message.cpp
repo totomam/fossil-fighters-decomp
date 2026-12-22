@@ -74,16 +74,20 @@ void DinoGuideMessage::Restart() {
 
 extern "C" const MFx32 data_020b5814;   // frames per pixel of the scroll
 
+// (Inline so its MFx32 temporaries sit below the caller's points on the stack.)
+static inline int DinoGuideScrollFrames(MSmartObjCanvas *canvas) {
+    MFx32 w(canvas->GetWidth() - 256);
+    return MFx32ToInt(w * data_020b5814);
+}
+
 // Scrolls a strip wider than the screen across it.
-// NONMATCHING: the duration's temporaries take the slots just above it in the game (ours: the top of the frame).
 void DinoGuideMessage::Scroll() {
     MScopedLock lock(&mMutex, TRUE);
     if (mCanvas != NULL && mCanvas->GetWidth() > 256) {
-        MFx32 frames;
-        frames = MFx32(mCanvas->GetWidth() - 256) * data_020b5814;
+        int frames = DinoGuideScrollFrames(mCanvas);
         int dist = mCanvas->GetWidth() - 256;
         mSerial.AddTail(mCanvas->CreateCoordAnime(MPoint(0, mCanvas->GetPosition().y),
-                                                  MPoint(-dist, mCanvas->GetPosition().y), MFx32ToInt(frames), 0));
+                                                  MPoint(-dist, mCanvas->GetPosition().y), frames, 0));
     }
 }
 

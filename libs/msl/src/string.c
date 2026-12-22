@@ -111,7 +111,7 @@ char *strcat(char *dest, const char *src) {
     return dest;
 }
 
-int strcmp(char *str1, char *str2) {
+int strcmp(const char *str1, const char *str2) {
     register unsigned char *left  = (unsigned char *) str1;
     register unsigned char *right = (unsigned char *) str2;
     unsigned int k1, k2, align, l1, r1, x;
@@ -189,7 +189,7 @@ bytecopy:
     } while (true);
 }
 
-int strncmp(char *str1, char *str2, size_t n) {
+int strncmp(const char *str1, const char *str2, size_t n) {
     const unsigned char *p1 = (unsigned char *) str1;
     const unsigned char *p2 = (unsigned char *) str2;
     unsigned int c1, c2;

@@ -120,7 +120,9 @@ void DinoUiCleaningTest::Idle() {
 // Template task instances the game emits in this file. Until the code that makes the tasks is decompiled, they are
 // instantiated explicitly.
 template class MCallTask0<DinoUiCleaningMenu, DinoUiCleaningMenu>;
+#pragma auto_inline off
 template MTask *MCreateCallTask(DinoUiCleaningMenu *obj, void (DinoUiCleaningMenu::*func)());
+#pragma auto_inline reset
 
 // Moves the cursor to the item, and shows the fossil's name (marked if it can't be cleaned).
 void DinoUiCleaningMenu::OnFocus(MMenuItem *item) {
@@ -277,7 +279,6 @@ static inline const char *DinoUiCleaningPath(int i) {
 extern "C" const MPoint data_ov005_021671f0, data_ov005_021671f8;  // the fraction's and the rock name's places
 extern "C" const char data_ov005_02168f9c[], data_ov005_02168fac[]; // the pictures
 extern "C" const u32 data_0208a640, data_0208a644, data_0208a648, data_0208a64c, data_0208a92c, data_0208aacc;
-extern "C" void func_ov005_0215baf0(DinoUiCleaningMenu *menu);    // lists the rocks
 
 inline DinoUiCleaningBackButton::DinoUiCleaningBackButton(DinoUiCleaningMenu *owner)
     : DinoUiCleaningMenuItem(owner, DinoUiCleaningPath(15), data_ov005_02167184.mBackPos, data_0208a640) {
@@ -333,7 +334,7 @@ void DinoUiCleaningMenu::OnStart() {
     mKasekiDefs = gDinoResource->LoadKasekiDefs();
     gDinoBackup->GetPlayer(&player, FALSE);
     gDinoBackup->CompactUnk98();
-    func_ov005_0215baf0(this);
+    LoadRocks();
     mParallel.AddTail(mBackground = new MTextPicture(std::string(data_ov005_02168f9c), TRUE, false));
     mBackground->Show();
     mBackground->SetPriority(2);
@@ -404,6 +405,23 @@ DinoUiCleaningMenuItem::DinoUiCleaningMenuItem(DinoUiCleaningMenu *owner, const 
     mMotion->Show();
     mMotion->GetUnit()->SetMode(1);
     mParallel.AddTail(mMotion);
+}
+
+// Lists the rocks in the containers.
+void DinoUiCleaningMenu::LoadRocks() {
+    mUnkE8.clear();
+    for (int i = 0; i < 0x40; i++) {
+        DinoBackupEntry entry;
+        gDinoBackup->GetUnk98(i, &entry);
+        if (entry.id) {
+            mUnkE8.push_back(DinoGetFossilEntry(&entry, mKasekiDefs));
+        }
+    }
+    if (mUnkE8.size() == 0) {
+        mLastPage = 0;
+    } else {
+        mLastPage = (mUnkE8.size() - 1) / 8;
+    }
 }
 
 void DinoUiCleaningTest::Finish() {
@@ -477,18 +495,18 @@ extern "C" struct {
 extern const u32 data_0208aa24, data_0208aa28, data_0208a638, data_0208a63c;
 
 // Asks to confirm the rock.
-// NONMATCHING: the game works the window's place out after allocating it, the column twice
+// NONMATCHING (79.5%): the two column tests must not CSE ((u32)(index % 4) == 3 does that).
+// The game computes the Y column product (kept in r0) before building X; ours builds X
+// first. Ordering and a few register choices are all that's left.
 void DinoUiCleaningMenu::Decide(int index) {
     mCursor->Hide();
     mChoice = index + mPage * 8;
     mAnswer = 0;
-    int row = index / 4;
-    int col = index % 4;
-    MPoint pos(data_ov005_02167184.mWindowBase.x + (col - (col == 3)) * data_ov005_02167184.mWindowColStep.x +
-                   row * data_ov005_02167184.mWindowRowStep.x + data_ov005_02167184.mWindowOffset.x,
-               data_ov005_02167184.mWindowBase.y + (col - (col == 3)) * data_ov005_02167184.mWindowColStep.y +
-                   row * data_ov005_02167184.mWindowRowStep.y + data_ov005_02167184.mWindowOffset.y);
-    DinoCommonWindowMenu *window = new DinoCommonWindowMenu(gLcd->GetBottomDisplay(), &mAnswer, pos, NULL, 0);
+    DinoCommonWindowMenu *window = new DinoCommonWindowMenu(gLcd->GetBottomDisplay(), &mAnswer,
+        MPoint(data_ov005_02167184.mWindowBase.x + (index % 4 - (index % 4 == 3)) * data_ov005_02167184.mWindowColStep.x +
+                   index / 4 * data_ov005_02167184.mWindowRowStep.x + data_ov005_02167184.mWindowOffset.x,
+               data_ov005_02167184.mWindowBase.y + (index % 4 - ((u32) (index % 4) == 3)) * data_ov005_02167184.mWindowColStep.y +
+                   index / 4 * data_ov005_02167184.mWindowRowStep.y + data_ov005_02167184.mWindowOffset.y), NULL, 0);
     window->AddChoice(1, gDinoResource->GetText(data_0208aa28), gDinoResource->GetText(data_0208a63c));
     window->AddChoice(-2, gDinoResource->GetText(data_0208aa24), gDinoResource->GetText(data_0208a638));
     MTask *show = mCursor->CreateShowTransfer();

@@ -7,7 +7,7 @@
 #include "game/dino_cleaning_image_layer.h"
 #include "types.h"
 
-DinoCleaningImageLayer::DinoCleaningImageLayer(u32 unk1C44, std::string name, u8 unk800, u32 sound, u32 unk1C40)
+DinoCleaningImageLayer::DinoCleaningImageLayer(u32 unk1C44, std::string name, u8 unk800, u32 sound, MFx32 unk1C40)
     : mShared(FALSE), mName(name), mUnk14(0), mUnk800(unk800), mUnk1C3C(sound), mUnk1C40(unk1C40), mUnk1C44(unk1C44),
       mUnk1C48(0) {
     mPixels = new u8[0xC200];
@@ -37,10 +37,8 @@ DinoCleaningImageLayer::DinoCleaningImageLayer(const DinoCleaningImageLayer &oth
     mPicture = other.mPicture;
     DinoCopyArray(mPalette, other.mPalette);
     mUnk1C28 = other.mUnk1C28;
-    mUnk1C2C = other.mUnk1C2C;
-    mUnk1C30 = other.mUnk1C30;
-    mUnk1C34 = other.mUnk1C34;
-    mUnk1C38 = other.mUnk1C38;
+    mSize = other.mSize;
+    mTileSize = other.mTileSize;
     mUnk1C3C = other.mUnk1C3C;
     mUnk1C40 = other.mUnk1C40;
     mUnk1C44 = other.mUnk1C44;

@@ -1,5 +1,7 @@
 // Motions: animated OBJ graphics loaded from a motion file, shown as a view.
 
+// (The motion-data cache's tree is the archive cache's in the game: motion.cpp has no copy of its destructor.)
+#define MSL_TREE_DTOR_ELSEWHERE
 #pragma ipa file
 
 #include "m/archive.h"
@@ -12,6 +14,10 @@
 #include "m/obj.h"
 #include "m/chr.h"
 #include "m/pal.h"
+#include "m/fx32.h"
+#include "nitro/g2.h"
+
+extern "C" int MTX_Inverse22(const MtxFx22 *src, MtxFx22 *dst);
 
 static MMutex sMotionDatasMutex;
 static std::map<FSFileID, MMotionData *> sMotionDatas;
@@ -66,24 +72,23 @@ void MMotionData::LockFiles(int which) {
 }
 
 MChrBlock **MMotionData::AcquireChrs(MDisplay *display) {
+    u32 tiles;
+    u32 i;
     MScopedLock lock(&mMutex.mutex, TRUE);
     int d = display->GetRegs00();
     LockFiles(1);
     if (mChrRefs[d]++ == 0) {
         const MMotionGfxHeader *data;
-        u32 i;
-        MChr *chr;
         u32 count;
-        u32 tiles;
-        u32 boundary;
+        s32 boundary;
         u32 size;
         count = ((MMotionHeader *) mFile.GetData())->chrs.count;
-        chr = display->mObj->mChr;
+        MChr *chr = display->mObj->mChr;
         mChrs[d] = new MChrBlock *[count];
         for (i = 0; i < count; i++) {
             data = (const MMotionGfxHeader *) mChrFiles[i].GetData();
-            tiles = data->tiles;
             boundary = chr->mBoundary;
+            tiles = data->tiles;
             if (chr->mMode == 0) {
                 size = boundary * ((tiles + boundary - 1) / boundary);
             } else {
@@ -245,27 +250,33 @@ void *MMotionFile::GetChr(u32 index, MArchiveFile *file) {
     return f.GetData();
 }
 
+// (Resized through a helper, which gives the game's slots for resize's tag temporaries under -ipa file.)
+template <class T> static inline void MResize(std::vector<T> &v, u32 n) {
+    v.resize(n);
+}
+
 // The bounds of a chr file's opaque pixels (worked out once; an empty chr's are the point at its center).
-// NONMATCHING: the game keeps the tile size in two late stack temporaries (ours lands higher in the frame) and the
-// resize's int2type tags sit in swapped slots.
 MRect MMotionFile::GetChrBounds(u32 index) {
     MScopedLock lock(&mData->mMutex.mutex, TRUE);
     if (mData->mChrBoundsDone.empty()) {
         mData->mChrBoundsDone.resize(((MMotionHeader *) mData->mFile.GetData())->chrs.count, false);
-        mData->mChrBounds.resize(((MMotionHeader *) mData->mFile.GetData())->chrs.count);
+        MResize(mData->mChrBounds, ((MMotionHeader *) mData->mFile.GetData())->chrs.count);
     }
     if (!mData->mChrBoundsDone[index]) {
-        mData->mChrBoundsDone.set(index);
+        mData->mChrBoundsDone[index] = true;
+        MPoint size;
         const MMotionGfxHeader *chr = (const MMotionGfxHeader *) GetChr(index, NULL);
-        // (The chr files keep the OBJ size where the palette files keep extPalette.)
-        MPoint size(gObjTileSizes[0][chr->extPalette].x, gObjTileSizes[0][chr->extPalette].y);
-        MRect rect(INT_MAX, INT_MAX, INT_MIN, INT_MIN);
+        // (The chr files keep the OBJ size where the palette files keep extPalette. The size is declared up front and
+        // its height read first, as unsigned: that gives the game's spill slots.)
+        u32 h = gObjTileSizes[0][chr->extPalette].y;
+        size = MPoint(gObjTileSizes[0][chr->extPalette].x, h);
         const u8 *pixels = (const u8 *) (chr + 1);
+        MRect rect(INT_MAX, INT_MAX, INT_MIN, INT_MIN);
         const u32 *rows = (const u32 *) (chr + 1);
         if (chr->mode == 0) {
             for (int ty = 0; ty < size.y; ty++) {
                 for (int tx = 0; tx < size.x; tx++) {
-                    for (int row = 0; row < 8; row++) {
+                    for (int row = 0; row < 8; row++, rows++) {
                         if (*rows != 0) {
                             int y = row + ty * 8;
                             rect.top = std::min(rect.top, y);
@@ -286,14 +297,13 @@ MRect MMotionFile::GetChrBounds(u32 index) {
                             }
                         }
                         pixels += 4;
-                        rows++;
                     }
                 }
             }
         } else {
             for (int ty = 0; ty < size.y; ty++) {
                 for (int tx = 0; tx < size.x; tx++) {
-                    for (int row = 0; row < 8; row++) {
+                    for (int row = 0; row < 8; row++, rows += 2) {
                         if (rows[0] != 0 || rows[1] != 0) {
                             int y = row + ty * 8;
                             rect.top = std::min(rect.top, y);
@@ -307,14 +317,13 @@ MRect MMotionFile::GetChrBounds(u32 index) {
                                 x++;
                             }
                         }
-                        rows += 2;
                         pixels += 8;
                     }
                 }
             }
         }
         if (rect.left == INT_MAX && rect.top == INT_MAX && rect.right == INT_MIN && rect.bottom == INT_MIN) {
-            rect = MRect(MPoint(size.x * 8 / 2, size.y * 8 / 2), MPoint(size.x * 8 / 2, size.y * 8 / 2));
+            rect = MRect(MPoint(size.x * 8, size.y * 8) / 2, MPoint(size.x * 8, size.y * 8) / 2);
         } else {
             rect.right++;
             rect.bottom++;
@@ -597,46 +606,155 @@ BOOL MMotion::IsHidden() {
     return mHidden;
 }
 
-MRect MMotion::GetFrame() {
-    MRect frame(0x7FFFFFFF, 0x7FFFFFFF, 0x80000000, 0x80000000);
-    for (u32 i = 0; i < mCellCount; i++) {
-        if (mCells[i].visible) {
-            frame.Unite(GetCellRect(i));
+// The matrix of an OAM affine parameter set (8.8 fixed point) as fx32.
+static inline MtxFx22 MMotionGetAffineMtx(const GXOamAffine *oam) {
+    MtxFx22 m;
+    m._00 = oam->PA << 4;
+    m._01 = oam->PB << 4;
+    m._10 = oam->PC << 4;
+    m._11 = oam->PD << 4;
+    return m;
+}
+
+// A 2x2 fx32 matrix as MFx32s.
+struct MMotionMtx {
+    MFx32 _00, _01, _10, _11;
+};
+
+static inline MFx32Point MMotionToFx(MPoint p) {
+    return MFx32Point(p.x, p.y);
+}
+
+// The rectangle a cell's graphics cover (flipped, or turned by its affine matrix and clipped to the OBJ), relative to
+// the motion's position.
+MRect MMotion::GetCellRect(u32 cell) {
+    MSmartOamCell *entry = &mEntries[mCells[cell].entry];
+    MRect rect = mFile.GetChrBounds(mCells[cell].unk04);
+    if (entry->objMode == 0) {
+        int shape = entry->shape | (entry->size << 2);
+        int w = gObjSizes[0][shape].x;
+        int h = gObjSizes[0][shape].y;
+        MPoint size(w, h);
+        // (The vertical flip tests the horizontal flip bit too.)
+        bool flip = entry->hflip;
+        if (flip) {
+            rect.left = size.x - rect.left;
+            rect.right = size.x - rect.right;
+            std::swap(rect.left, rect.right);
+        }
+        if (flip) {
+            rect.top = size.y - rect.top;
+            rect.bottom = size.y - rect.bottom;
+            std::swap(rect.top, rect.bottom);
         }
     }
-    if (frame.left == 0x7FFFFFFF && frame.top == 0x7FFFFFFF && frame.right == 0x80000000 && frame.bottom == 0x80000000) {
+    if (entry->objMode == 1 || entry->objMode == 3) {
+        int shape = entry->GetShape();
+        MPoint size(gObjSizes[0][shape].x, gObjSizes[0][shape].y);
+        MPoint half = size / 2;
+        MtxFx22 mtx = MMotionGetAffineMtx((const GXOamAffine *) mAffines[cell]->addr);
+        MTX_Inverse22(&mtx, &mtx);
+        if (entry->objMode == 3) {
+            rect.Offset(MPoint(size.x / 2, size.y / 2));
+            size = MPoint(size.x * 2, size.y * 2);
+            half = MPoint(half.x * 2, half.y * 2);
+        }
+        rect.Offset(MPoint(0, 0) - half);
+        MFx32Point corners[4] = {
+            MMotionToFx(MPoint(rect.left, rect.top)),
+            MMotionToFx(MPoint(rect.left, rect.bottom)),
+            MMotionToFx(MPoint(rect.right, rect.top)),
+            MMotionToFx(MPoint(rect.right, rect.bottom)),
+        };
+        MMotionMtx m = *(MMotionMtx *) &mtx;
+        rect = MRect(INT_MAX, INT_MAX, INT_MIN, INT_MIN);
+        for (u32 i = 0; i < 4; i++) {
+            int x = MFx32ToInt(m._00 * corners[i].x + m._01 * corners[i].y);
+            int y = MFx32ToInt(m._10 * corners[i].x + m._11 * corners[i].y);
+            rect.left = std::min(rect.left, x);
+            rect.top = std::min(rect.top, y);
+            rect.right = std::max(rect.right, x + 1);
+            rect.bottom = std::max(rect.bottom, y + 1);
+        }
+        rect.Offset(half);
+        // (The dead std::max calls only bind literal zeros to const int &: their pool constants put the clamp's zeros at
+        // the game's offsets.)
+        std::max(0, 0);
+        rect = MRect(std::max(0, rect.left), std::max(0, rect.top), std::min(size.x, rect.right),
+                     std::min(size.y, rect.bottom));
+        std::max(size.x, 0);
+    }
+    MPoint pos(entry->posX - entry->unk08, entry->posY - entry->unk0C);
+    return rect.Moved(pos);
+}
+
+// MRect::Unite on a frame kept as four ints (spilled left lowest, as the game's; an MRect local is laid out the
+// other way round).
+static inline void MMotionUnite2(int &left, int &top, int &right, int &bottom, MRect o) {
+    if (bottom <= o.bottom) {
+        bottom = o.bottom;
+    }
+    if (right <= o.right) {
+        right = o.right;
+    }
+    if (top >= o.top) {
+        top = o.top;
+    }
+    if (left >= o.left) {
+        left = o.left;
+    }
+}
+
+static inline void MMotionUnite(int &left, int &top, int &right, int &bottom, MRect r) {
+    MMotionUnite2(left, top, right, bottom, r);
+}
+
+MRect MMotion::GetFrame() {
+    int bottom, right, top, left;
+    left = 0x7FFFFFFF;
+    top = 0x7FFFFFFF;
+    right = 0x80000000;
+    bottom = 0x80000000;
+    for (u32 i = 0; i < mCellCount; i++) {
+        if (mCells[i].visible) {
+            MMotionUnite(left, top, right, bottom, GetCellRect(i));
+        }
+    }
+    if (left == 0x7FFFFFFF && top == 0x7FFFFFFF && right == 0x80000000 && bottom == 0x80000000) {
         return MRect(GetPosition(), GetPosition());
     }
-    return frame;
+    return MRect(left, top, right, bottom);
 }
 
 void MMotion::ResetAnime() {
+    u32 i;
     mUnk40 = -1;
     mFrame = 0;
     mUnk38 = -1;
-    for (u32 i = 0; i < mCellCount; i++) {
+    for (i = 0; i < mCellCount; i++) {
         mCells[i].entry = mCellCount - i - 1;
         mCells[i].unk04 = 0;
         mCells[i].visible = FALSE;
         mCells[i].objMode = 0;
         mCells[i].offsetY = 0;
-        mCells[i].unk14 = MPoint(0, 0);
+        mCells[i].unk14.Set(0, 0);
+        int y = mUnk50;
         MSmartOamCell *entry = &mEntries[i];
         entry->unk08 = 0;
-        entry->unk0C = mUnk50;
+        entry->unk0C = y;
         entry->SetCoord(mPos);
         entry->objMode = 2;
         entry->SetFlip(mUnk2B, mUnk2C);
     }
     if (mUnk2A) {
-        for (u32 i = 0; i < mCellCount; i++) {
+        for (i = 0; i < mCellCount; i++) {
             if (mAffines[i] != NULL) {
                 mDisplay->mObj->mAfn->Free(mAffines[i]);
                 mAffines[i] = NULL;
             }
         }
     }
-    for (u32 i = 0; i < mFile.GetAnimeCount(); i++) {
+    for (i = 0; i < mFile.GetAnimeCount(); i++) {
         mUnk64[i].Set(0, 0);
     }
 }
@@ -680,14 +798,15 @@ int MMotion::GetAnime() {
 
 // Runs the anime's commands up to the next wait that outlasts the frames given.
 void MMotion::Advance(u32 frames) {
-    BOOL done = FALSE;
-    struct {
+    bool done = false;
+    struct Change {
         u32 pal;
         u32 chr;
     } changes[16];
+    Change *change = changes;
     for (u32 i = 0; i < mCellCount; i++) {
-        changes[i].pal = -1;
-        changes[i].chr = -1;
+        change[i].pal = -1;
+        change[i].chr = -1;
     }
     do {
         u16 command = *mScript++;
@@ -718,16 +837,16 @@ void MMotion::Advance(u32 frames) {
                 } else {
                     mFramesLeft -= frames;
                     mFrame += frames;
-                    done = TRUE;
+                    done = true;
                 }
             } else {
-                done = TRUE;
+                done = true;
             }
             break;
         }
         case 12:
             mPlaying = FALSE;
-            done = TRUE;
+            done = true;
             if (mUnk2A) {
                 for (u32 i = 0; i < mCellCount; i++) {
                     if (!mCells[i].visible) {
@@ -748,7 +867,7 @@ void MMotion::Advance(u32 frames) {
         case 7: {
             int length = command >> 8;
             const char *data = (const char *) mScript;
-            mScript = (const u16 *) ((const u8 *) mScript + length + 1);
+            *(const u8 **) &mScript += (length + 1) & ~1;
             Command(data, length);
             break;
         }
@@ -767,10 +886,10 @@ void MMotion::Advance(u32 frames) {
             Unk48(command >> 8);
             break;
         case 0:
-            changes[command >> 8].pal = *mScript++;
+            change[command >> 8].pal = *mScript++;
             break;
         case 1:
-            changes[command >> 8].chr = *mScript++;
+            change[command >> 8].chr = *mScript++;
             break;
         case 2:
             ShowCell(command >> 8);
@@ -782,21 +901,22 @@ void MMotion::Advance(u32 frames) {
             SetCellAttr(command >> 8, *mScript++);
             break;
         case 13: {
-            int left = *(const s16 *) mScript++ << 4;
-            int top = *(const s16 *) mScript++ << 4;
-            int right = *(const s16 *) mScript++ << 4;
-            int bottom = *(const s16 *) mScript++ << 4;
-            SetCellRect(command >> 8, MRect(left, top, right, bottom));
+            MRect rect;
+            rect.left = *(const s16 *) mScript++ << 4;
+            rect.top = *(const s16 *) mScript++ << 4;
+            rect.right = *(const s16 *) mScript++ << 4;
+            rect.bottom = *(const s16 *) mScript++ << 4;
+            SetCellRect(command >> 8, rect);
             break;
         }
         }
     } while (!done);
     for (u32 i = 0; i < mCellCount; i++) {
-        if (changes[i].pal != -1) {
-            SetCellPalette(i, changes[i].pal);
+        if (change[i].pal != -1) {
+            SetCellPalette(i, change[i].pal);
         }
-        if (changes[i].chr != -1) {
-            SetCellChr(i, changes[i].chr);
+        if (change[i].chr != -1) {
+            SetCellChr(i, change[i].chr);
         }
     }
 }
@@ -805,9 +925,10 @@ void MMotion::Advance(u32 frames) {
 // NONMATCHING: register allocation (the game keeps this in r4 and the scaled index in r0) and when mCells is reloaded.
 void MMotion::SetCellOffset(int cell, int x, int y) {
     mCells[cell].unk14 = MPoint(x, y);
-    int ox = mCells[cell].unk14.x;
-    int oy = mCells[cell].unk14.y;
-    MSmartOamCell *entry = &mEntries[mCells[cell].entry];
+    const MPoint &off = mCells[cell].unk14;
+    int oy = off.y;
+    int ox = off.x;
+    MSmartOamCell *entry = GetCellEntry(cell);
     if (mUnk2B || mUnk2C) {
         int shape = entry->GetShape();
         int w = gObjSizes[0][shape].x;
@@ -823,8 +944,9 @@ void MMotion::SetCellOffset(int cell, int x, int y) {
             oy = h - oy;
         }
     }
+    int py = oy + mUnk50;
     entry->unk08 = ox;
-    entry->unk0C = oy + mUnk50;
+    entry->unk0C = py;
 }
 
 void MMotion::SetCellOffsetY(int cell, int y) {
@@ -874,21 +996,24 @@ void MMotion::SetAnimeState(int index, int a, int b) {
     mUnk64[index].Set(a, b);
 }
 
+// Puts the cell's entry in the OBJ mode and sizes it (double-size affine cells cover twice the shape).
+static inline void SetEntryMode(MSmartOamCell *entry, int mode) {
+    entry->objMode = mode;
+    if (mode != 3) {
+        int shape = entry->GetShape();
+        entry->width = gObjSizes[0][shape].x;
+        entry->height = gObjSizes[0][shape].y;
+    } else {
+        int shape = entry->GetShape();
+        entry->width = gObjSizes[0][shape].x * 2;
+        entry->height = gObjSizes[0][shape].y * 2;
+    }
+}
+
 void MMotion::ShowCell(int cell) {
     mCells[cell].visible = TRUE;
     if (!mHidden) {
-        MSmartOamCell *entry = &mEntries[mCells[cell].entry];
-        int mode = mCells[cell].objMode;
-        entry->objMode = mode;
-        if (mode != 3) {
-            int shape = entry->GetShape();
-            entry->width = gObjSizes[0][shape].x;
-            entry->height = gObjSizes[0][shape].y;
-        } else {
-            int shape = entry->GetShape();
-            entry->width = gObjSizes[0][shape].x * 2;
-            entry->height = gObjSizes[0][shape].y * 2;
-        }
+        SetEntryMode(GetCellEntry(cell), mCells[cell].objMode);
     }
 }
 
@@ -900,6 +1025,9 @@ void MMotion::HideCell(int cell) {
 // Switches the cell between normal (4: attr's low bits flip it) and affine (8) or double-size affine (0x10) modes.
 // NONMATCHING: register allocation (as in SetCellOffset, whose placement code this repeats).
 void MMotion::SetCellAttr(int cell, int attr) {
+    bool hflip;
+    int h;
+    MSmartOamCell *entry;
     if (attr & 4) {
         if (mUnk2A && mAffines[cell] != NULL) {
             mDisplay->mObj->mAfn->Free(mAffines[cell]);
@@ -907,8 +1035,8 @@ void MMotion::SetCellAttr(int cell, int attr) {
         }
         mCells[cell].objMode = 0;
         bool vflip = ((attr & 2) ? 1 : 0) ^ mUnk2C;
-        bool hflip = ((attr & 1) ? 1 : 0) ^ mUnk2B;
-        MSmartOamCell *entry = &mEntries[mCells[cell].entry];
+        hflip = ((attr & 1) ? 1 : 0) ^ mUnk2B;
+        entry = &mEntries[mCells[cell].entry];
         entry->hflip = hflip;
         entry->vflip = vflip;
     } else if (attr & 8) {
@@ -926,7 +1054,7 @@ void MMotion::SetCellAttr(int cell, int attr) {
     }
     if (!mHidden && mCells[cell].visible) {
         int mode = mCells[cell].objMode;
-        MSmartOamCell *entry = &mEntries[mCells[cell].entry];
+        MSmartOamCell *entry = GetCellEntry(cell);
         entry->objMode = mode;
         if (mode != 3) {
             int shape = entry->GetShape();
@@ -938,14 +1066,16 @@ void MMotion::SetCellAttr(int cell, int attr) {
             entry->height = gObjSizes[0][shape].y * 2;
         }
     }
-    MSmartOamCell *entry = &mEntries[mCells[cell].entry];
-    int ox = mCells[cell].unk14.x;
-    int oy = mCells[cell].unk14.y;
+    entry = GetCellEntry((u32) cell);
+    MMotionCell &c = mCells[cell];
+    const MPoint &off = c.unk14;
+    int ox = off.x;
+    int oy = off.y;
     if (mUnk2B || mUnk2C) {
         int shape = entry->GetShape();
         int w = gObjSizes[0][shape].x;
-        int h = gObjSizes[0][shape].y;
-        if (mCells[cell].objMode == 3) {
+        h = gObjSizes[0][shape].y;
+        if (c.objMode == 3) {
             w *= 2;
             h *= 2;
         }
@@ -956,20 +1086,25 @@ void MMotion::SetCellAttr(int cell, int attr) {
             oy = h - oy;
         }
     }
+    int py = oy + mUnk50;
     entry->unk08 = ox;
-    entry->unk0C = oy + mUnk50;
+    entry->unk0C = py;
 }
 
+// The rect's corners as plain words (a block copy, unlike MRect's member-wise one).
+struct MMotionCellRect {
+    int left, top, right, bottom;
+};
+
 void MMotion::SetCellRect(int cell, MRect rect) {
-    MRect r = rect;
-    MRect *p = &r;
+    MMotionCellRect r = *(MMotionCellRect *) &rect;
     if (mUnk2B) {
-        p->left = -p->left;
-        p->top = -p->top;
+        r.left = -r.left;
+        r.top = -r.top;
     }
     if (mUnk2C) {
-        p->right = -p->right;
-        p->bottom = -p->bottom;
+        r.right = -r.right;
+        r.bottom = -r.bottom;
     }
     s16 *params = (s16 *) mAffines[cell]->addr;
     params[3] = r.left >> 4;
@@ -981,10 +1116,15 @@ void MMotion::SetCellRect(int cell, MRect rect) {
 // Changes the cell's graphics (and shape), then places it again for the new size.
 // NONMATCHING: register allocation (the game keeps the cell's scaled index in a register and spills the cell).
 void MMotion::SetCellChr(int cell, u32 chr) {
-    MSmartOamCell *entry = &mEntries[mCells[cell].entry];
+    int h;
+    MSmartOamCell *entry;
+    int w;
+    MMotionCell &c = mCells[cell];
+    entry = &mEntries[c.entry];
     const MMotionGfxHeader *data =
         (const MMotionGfxHeader *) mFile.GetChr(chr, mUnk78 != NULL ? &mUnk78->animes[cell] : NULL);
-    mCells[cell].unk04 = chr;
+    int ox = c.unk14.x;
+    c.unk04 = chr;
     entry->colors256 = data->mode;
     if (mFlags & 2) {
         entry->SetChr(mChrs[cell]);
@@ -994,14 +1134,13 @@ void MMotion::SetCellChr(int cell, u32 chr) {
         entry->SetChr(mChrs[chr]);
         entry->SetShape(data->extPalette);
     }
-    int ox = mCells[cell].unk14.x;
-    int oy = mCells[cell].unk14.y;
-    entry = &mEntries[mCells[cell].entry];
+    entry = GetCellEntry(cell);
+    int oy = c.unk14.y;
     if (mUnk2B || mUnk2C) {
         int shape = entry->GetShape();
-        int w = gObjSizes[0][shape].x;
-        int h = gObjSizes[0][shape].y;
-        if (mCells[cell].objMode == 3) {
+        w = gObjSizes[0][shape].x;
+        h = gObjSizes[0][shape].y;
+        if (c.objMode == 3) {
             w *= 2;
             h *= 2;
         }
@@ -1012,8 +1151,9 @@ void MMotion::SetCellChr(int cell, u32 chr) {
             oy = h - oy;
         }
     }
+    int py = oy + mUnk50;
     entry->unk08 = ox;
-    entry->unk0C = oy + mUnk50;
+    entry->unk0C = py;
 }
 
 void MMotion::SetCellPalette(int cell, u32 pal) {
@@ -1083,8 +1223,17 @@ void MMotionWaitStopTask::Execute() {
 // Vector members the game emits at the end of this file (made explicitly until the code using them is decompiled).
 // (append calls region.cpp's grow_by.)
 template <> size_t std::__vec_deleter<MRect, std::allocator<MRect> >::grow_by(size_t n);
-template void std::__vec_deleter<MRect, std::allocator<MRect> >::append(size_t n, Metrowerks::int2type<true>);
 template void std::__vec_deleter<MRect, std::allocator<MRect> >::append_realloc(size_t n);
+template void std::__vec_deleter<MRect, std::allocator<MRect> >::append(size_t n, Metrowerks::int2type<true>);
+template size_t std::__vec_deleter<MArchiveFile, std::allocator<MArchiveFile> >::grow_by(size_t n);
 template void std::__vec_deleter<MArchiveFile, std::allocator<MArchiveFile> >::append_realloc(size_t n, const MArchiveFile &x);
+template void std::__vec_deleter<MArchiveFile, std::allocator<MArchiveFile> >::sub_push_back(const MArchiveFile &x, Metrowerks::int2type<false>);
 template void std::__vec_deleter<MArchiveFile, std::allocator<MArchiveFile> >::allocate(size_t n, Metrowerks::int2type<true>);
 template void std::__vec_deleter<MArchiveFile, std::allocator<MArchiveFile> >::erase_at_end(size_t n, Metrowerks::int2type<false>);
+// vector<bool>'s, in the game's order.
+template void std::__bitvec_deleter<std::allocator<bool> >::resize(size_t n, bool x);
+template void std::__bitvec_deleter<std::allocator<bool> >::reserve_bits(size_t n);
+template size_t std::__bitvec_deleter<std::allocator<bool> >::recommend(size_t n);
+template std::__bitvec_deleter<std::allocator<bool> >::~__bitvec_deleter();
+template void std::__bitvector_common<true>::throw_length_error();
+template void std::__bitvec_deleter<std::allocator<bool> >::fill_n(std::__bitvec_deleter<std::allocator<bool> >::iterator first, size_t n, const bool &x);

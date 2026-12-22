@@ -1,5 +1,6 @@
 // The 3D resources: the 3D heap, the model, animation and texture caches, and M3DModelResource.
-// Not decompiled yet: M3DGrid::Load.
+
+#pragma ipa file
 
 #include <ctype.h>
 #include <map>
@@ -43,11 +44,38 @@ struct M3DTexHeader {
 typedef std::map<MArchiveFile, M3DCacheEntry> M3DCache;
 typedef std::map<MArchiveFile, M3DTexEntry> M3DTexCache;
 
+// The caches' destructors, which __sinit registers.
+extern "C" inline M3DCache *_ZNSt3mapI12MArchiveFile13M3DCacheEntrySt4lessIS0_ESaISt4pairIKS0_S1_EEED1Ev(
+    M3DCache *self) {
+    self->~M3DCache();
+    return self;
+}
+extern "C" inline M3DTexCache *_ZNSt3mapI12MArchiveFile11M3DTexEntrySt4lessIS0_ESaISt4pairIKS0_S1_EEED1Ev(
+    M3DTexCache *self) {
+    self->~M3DTexCache();
+    return self;
+}
+extern "C" void *__register_global_object(void *object, void *destructor, void *link);
+
+// The game constructs the model cache, the anim cache, the texture cache, then the mutex, but lays .bss out as
+// the texture cache, the model cache, then the anim cache. No declaration order of ordinary statics gives both, so
+// the caches and the mutex have no constructors and are set up by sStaticInit (at the end of the file). This
+// declaration order gives the game's layout (the anim, model, then texture cache's destructor-chain link).
+// static_order: begin
 static MHeap *sHeap;
-static M3DTexCache sTexCache;
-static M3DCache sModelCache;
-static M3DCache sAnimCache;
-static MMutex sMutex;
+static struct { u32 w[3]; } sModelLink;
+static struct { u32 w[3]; } sAnimLink;
+static struct { u32 w[3]; } sTexLink;
+static struct { u32 w[4]; } sTexStore;
+static struct { u32 w[4]; } sModelStore;
+static struct { u32 w[4]; } sAnimStore;
+static struct { OSMutex mutex; } sMutex;
+// static_order: end
+#define sModelCache (*(M3DCache *) &sModelStore)
+#define sAnimCache (*(M3DCache *) &sAnimStore)
+#define sTexCache (*(M3DTexCache *) &sTexStore)
+// A cache's end(), from its header's own address (through the cast the compiler adds 4 to the cache's address).
+#define M3D_CACHE_END(type, store) type::iterator((std::__red_black_tree_common<true>::node_base *) &store.w[1])
 
 // Holds the caches' mutex for the rest of the scope.
 class M3DLock {
@@ -72,6 +100,326 @@ M3DGrid::~M3DGrid() {
     delete[] mCells;
 }
 
+// Widens the cell bounds to the last n vertices'.
+#define M3D_GRID_BOUND(n, minX, minZ, maxX, maxZ)                                                               \
+    for (int v = count - (n); v < count; v++) {                                                                 \
+        int vx = mVerts[v].x >> 11;                                                                             \
+        int vz = mVerts[v].z >> 11;                                                                             \
+        if (minX > vx) {                                                                                        \
+            minX = vx;                                                                                          \
+        }                                                                                                       \
+        if (minZ > vz) {                                                                                        \
+            minZ = vz;                                                                                          \
+        }                                                                                                       \
+        if (maxX < vx) {                                                                                        \
+            maxX = vx;                                                                                          \
+        }                                                                                                       \
+        if (maxZ < vz) {                                                                                        \
+            maxZ = vz;                                                                                          \
+        }                                                                                                       \
+    }
+
+// The cell (x, z), from (-16, -16).
+#define M3D_GRID_CELL(x, z) mCells[(x) + 16 + ((z) + 16) * mDim]
+
+// Builds the grid from a display list: the vertices it draws (scaled up as far as they fit in 16 bits) and, in each
+// cell, the triangles over it. The list ends at its first matrix pop.
+// NONMATCHING (99.35%): which zero the game reuses for the flags (the rescale flag, then each command's vertex flag
+// from it), the list pointer's spill, and the 10-bit vertex's schedule. The C89 declaration order below gives the
+// game's stack slots (named locals take the top slots in declaration order); the strip parity is a named local (its
+// slot sits between minCX2 and maxCX2), set after the row loop's guard; maxX being an s32 gives the bounds' registers.
+void M3DGrid::Load(const void *data) {
+    int type;
+    int strip;
+    int count;
+    int shift;
+    int shiftZ;
+    const u8 *cmds;
+    const u32 *p;
+    int c;
+    int minCZ0;
+    int cx0;
+    int minCZ1;
+    int cx1;
+    int minCZ2;
+    int cx2;
+    int minCZ3;
+    int cx3;
+    int minZ;
+    int minY;
+    int minX;
+    int maxZ;
+    int maxY;
+    s32 maxX;
+    int x, y, z;
+    int minCX3;
+    int maxCX3;
+    int minCX2;
+    int odd;
+    int maxCX2;
+    int minCX1;
+    int maxCX1;
+    int minCX0;
+    int maxCX0;
+    int maxCZ0;
+    int maxCZ1;
+    int maxCZ2;
+    int maxCZ3;
+    BOOL again;
+    minZ = 0;
+    minY = 0;
+    minX = 0;
+    maxZ = 0;
+    maxY = 0;
+    shift = 0;
+    shiftZ = 0;
+    maxX = 0;
+    do {
+        cmds = (const u8 *)data;
+        p = (const u32 *)data;
+        u32 cells = mDim * mDim;
+        for (u32 i = 0; i < cells; i++) {
+            mCells[i].clear();
+        }
+        mVerts.clear();
+        strip = 0;
+        count = 0;
+        type = -1;
+        p++;
+        again = FALSE;
+        for (;;) {
+            for (c = 0; c < 4; c++) {
+                BOOL vertex = FALSE;
+                switch (cmds[c]) {
+                case 0x00:
+                case 0x11:
+                case 0x15:
+                case 0x41:
+                    break;
+                case 0x10:
+                case 0x13:
+                case 0x14:
+                case 0x20:
+                case 0x21:
+                case 0x22:
+                case 0x29:
+                case 0x2A:
+                case 0x2B:
+                case 0x30:
+                case 0x31:
+                case 0x32:
+                case 0x33:
+                case 0x50:
+                case 0x60:
+                case 0x72:
+                    p += 1;
+                    break;
+                case 0x34:
+                    p += 32;
+                    break;
+                case 0x16:
+                case 0x18:
+                    p += 16;
+                    break;
+                case 0x17:
+                case 0x19:
+                    p += 12;
+                    break;
+                case 0x1A:
+                    p += 9;
+                    break;
+                case 0x1C:
+                case 0x70:
+                    p += 3;
+                    break;
+                case 0x1B: {
+                    u32 scale = *p;
+                    for (int k = 0; k < 12; k++) {
+                        if (1 << (k + 12) == scale) {
+                            mShiftX = k - shift;
+                            mShiftZ = k - shiftZ;
+                            break;
+                        }
+                    }
+                    p += 3;
+                    break;
+                }
+                case 0x71:
+                    p += 2;
+                    break;
+                case 0x12:  // (the list's end)
+                    goto done;
+                case 0x23:
+                    vertex = TRUE;
+                    x = ((const s16 *)p)[0];
+                    y = ((const s16 *)p)[1];
+                    z = ((const s16 *)p)[2];
+                    p += 2;
+                    break;
+                case 0x24:
+                    vertex = TRUE;
+                    x = (s16)((s32)(*p << 22) >> 16);
+                    y = (s16)((s32)(*p << 12) >> 16);
+                    z = (s16)((s32)(*p++ << 2) >> 16);
+                    break;
+                case 0x25:
+                    vertex = TRUE;
+                    x = ((const s16 *)p)[0];
+                    y = ((const s16 *)p)[1];
+                    p += 1;
+                    break;
+                case 0x26:
+                    vertex = TRUE;
+                    x = ((const s16 *)p)[0];
+                    z = ((const s16 *)p)[1];
+                    p += 1;
+                    break;
+                case 0x27:
+                    vertex = TRUE;
+                    y = ((const s16 *)p)[0];
+                    z = ((const s16 *)p)[1];
+                    p += 1;
+                    break;
+                case 0x28:
+                    vertex = TRUE;
+                    x = (s16)(x + ((s32)(*p << 22) >> 22));
+                    y = (s16)(y + ((s32)(*p << 12) >> 22));
+                    z = (s16)(z + ((s32)(*p << 2) >> 22));
+                    p += 1;
+                    break;
+                case 0x40:
+                    type = *p & 3;
+                    strip = 0;
+                    p += 1;
+                    break;
+                }
+                if (!vertex) {
+                    continue;
+                }
+                M3DVec16 vec;
+                vec.x = x << shift;
+                vec.y = y << shift;
+                vec.z = z << shiftZ;
+                mVerts.push_back(vec);
+                if (minX > vec.x) {
+                    minX = vec.x;
+                }
+                if (minY > vec.y) {
+                    minY = vec.y;
+                }
+                if (minZ > vec.z) {
+                    minZ = vec.z;
+                }
+                if (maxX < vec.x) {
+                    maxX = vec.x;
+                }
+                if (maxY < vec.y) {
+                    maxY = vec.y;
+                }
+                if (maxZ < vec.z) {
+                    maxZ = vec.z;
+                }
+                count++;
+                strip++;
+                switch (type) {
+                case 0:
+                    if (strip >= 3) {
+                        minCZ0 = 32;
+                        minCX0 = 32;
+                        maxCZ0 = -32;
+                        maxCX0 = -32;
+                        strip = 0;
+                        M3D_GRID_BOUND(3, minCX0, minCZ0, maxCX0, maxCZ0);
+                        for (; minCZ0 <= maxCZ0; minCZ0++) {
+                            for (cx0 = minCX0; cx0 <= maxCX0; cx0++) {
+                                M3D_GRID_CELL(cx0, minCZ0).push_back(count - 3);
+                                M3D_GRID_CELL(cx0, minCZ0).push_back(count - 2);
+                                M3D_GRID_CELL(cx0, minCZ0).push_back(count - 1);
+                            }
+                        }
+                    }
+                    break;
+                case 1:
+                    if (strip >= 4) {
+                        minCZ1 = 32;
+                        minCX1 = 32;
+                        maxCZ1 = -32;
+                        maxCX1 = -32;
+                        strip = 0;
+                        M3D_GRID_BOUND(4, minCX1, minCZ1, maxCX1, maxCZ1);
+                        for (; minCZ1 <= maxCZ1; minCZ1++) {
+                            for (cx1 = minCX1; cx1 <= maxCX1; cx1++) {
+                                M3D_GRID_CELL(cx1, minCZ1).push_back(count - 4);
+                                M3D_GRID_CELL(cx1, minCZ1).push_back(count - 3);
+                                M3D_GRID_CELL(cx1, minCZ1).push_back(count - 1);
+                                M3D_GRID_CELL(cx1, minCZ1).push_back(count - 1);
+                                M3D_GRID_CELL(cx1, minCZ1).push_back(count - 3);
+                                M3D_GRID_CELL(cx1, minCZ1).push_back(count - 2);
+                            }
+                        }
+                    }
+                    break;
+                case 2:
+                    if (strip >= 3) {
+                        minCZ2 = 32;
+                        minCX2 = 32;
+                        maxCZ2 = -32;
+                        maxCX2 = -32;
+                        M3D_GRID_BOUND(3, minCX2, minCZ2, maxCX2, maxCZ2);
+                        if (minCZ2 <= maxCZ2) {
+                            odd = strip & 1;
+                            do {
+                                for (cx2 = minCX2; cx2 <= maxCX2; cx2++) {
+                                    if (odd) {
+                                        M3D_GRID_CELL(cx2, minCZ2).push_back(count - 3);
+                                        M3D_GRID_CELL(cx2, minCZ2).push_back(count - 2);
+                                        M3D_GRID_CELL(cx2, minCZ2).push_back(count - 1);
+                                    } else {
+                                        M3D_GRID_CELL(cx2, minCZ2).push_back(count - 3);
+                                        M3D_GRID_CELL(cx2, minCZ2).push_back(count - 1);
+                                        M3D_GRID_CELL(cx2, minCZ2).push_back(count - 2);
+                                    }
+                                }
+                            } while (++minCZ2 <= maxCZ2);
+                        }
+                    }
+                    break;
+                case 3:
+                    if (strip >= 4 && !(strip & 1)) {
+                        minCZ3 = 32;
+                        minCX3 = 32;
+                        maxCZ3 = -32;
+                        maxCX3 = -32;
+                        M3D_GRID_BOUND(4, minCX3, minCZ3, maxCX3, maxCZ3);
+                        for (; minCZ3 <= maxCZ3; minCZ3++) {
+                            for (cx3 = minCX3; cx3 <= maxCX3; cx3++) {
+                                M3D_GRID_CELL(cx3, minCZ3).push_back(count - 4);
+                                M3D_GRID_CELL(cx3, minCZ3).push_back(count - 3);
+                                M3D_GRID_CELL(cx3, minCZ3).push_back(count - 1);
+                                M3D_GRID_CELL(cx3, minCZ3).push_back(count - 4);
+                                M3D_GRID_CELL(cx3, minCZ3).push_back(count - 1);
+                                M3D_GRID_CELL(cx3, minCZ3).push_back(count - 2);
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+            cmds = (const u8 *)p;
+            p++;
+        }
+    done:
+        if (maxX < 0x3FFF && minX > -0x3FFF && maxY < 0x3FFF && minY > -0x3FFF) {
+            shift++;
+            again = TRUE;
+        }
+        if (maxZ < 0x3FFF && minZ > -0x3FFF) {
+            shiftZ++;
+            again = TRUE;
+        }
+    } while (again);
+}
+
 // Whether (x, z) is inside the triangle tris[i], tris[i + 1], tris[i + 2].
 #define M3D_GRID_IN_TRIANGLE(verts, tris, i, x, z, miss)                                                         \
     {                                                                                                           \
@@ -91,16 +439,19 @@ M3DGrid::~M3DGrid() {
     }
 
 // The height of the highest triangle under (x, z), or the lowest fx32 if there's none.
-// NONMATCHING: register allocation and the order of the loop's spill slots.
+// NONMATCHING: the order of the loop's spill slots (two pairs swapped).
 fx32 M3DGrid::GetHeight(fx32 px, fx32 pz) {
+    int a;
+    int b;
+    int c;
     int best;
     std::vector<u16> *tris;
     int i;
     int ya, yb, za, zb;
-    int x0, y0, z0, x1, y1, z1, x2, y2, z2;
+    int h;
+    s32 x0, y0, z0, x1, y1, z1, x2, y2, z2;
     int x, z;
     int cx, cz;
-    int h;
     best = -0x8000;
     x = px >> mShiftX;
     z = pz >> mShiftZ;
@@ -133,21 +484,21 @@ fx32 M3DGrid::GetHeight(fx32 px, fx32 pz) {
         if (x0 > 0 && x1 > 0 && x2 > 0) continue;
         if (z0 < 0 && z1 < 0 && z2 < 0) continue;
         if (z0 > 0 && z1 > 0 && z2 > 0) continue;
-        if (x0 * z1 - x1 * z0 > 0) continue;
+        if (z1 * x0 - x1 * z0 > 0) continue;
         if (z0 * x2 - x0 * z2 > 0) continue;
-        if (x1 * z2 - x2 * z1 > 0) continue;
+        if (z2 * x1 - x2 * z1 > 0) continue;
         if (x0 == x1 && x0 == x2) {
             h = y0 + -x0 * (y1 - y0) / (z1 - z0);
         } else {
-            int a = x1 - x0;
+            a = x1 - x0;
+            b = x2 - x0;
+            c = x2 - x1;
             if (a < 0) {
                 a = -a;
             }
-            int b = x2 - x0;
             if (b < 0) {
                 b = -b;
             }
-            int c = x2 - x1;
             if (c < 0) {
                 c = -c;
             }
@@ -174,7 +525,7 @@ fx32 M3DGrid::GetHeight(fx32 px, fx32 pz) {
         }
     }
     if (best == -0x8000) {
-        return best << 16;
+        return -0x8000 << 16;  // (the pooled -0x8000, shifted)
     }
     return best << mShiftX;
 }
@@ -182,6 +533,7 @@ fx32 M3DGrid::GetHeight(fx32 px, fx32 pz) {
 // Whether (x, z) is on a triangle of the grid; hint caches the last hit (cell << 16 | first index).
 // NONMATCHING: register allocation (the game keeps this in r6 and the cell on the stack).
 BOOL M3DGrid::IsOnGround(fx32 x, fx32 z, fx32 *hint) {
+    int i;
     x >>= mShiftX;
     z >>= mShiftZ;
     int cx = (x >> 11) + 16;
@@ -200,7 +552,7 @@ BOOL M3DGrid::IsOnGround(fx32 x, fx32 z, fx32 *hint) {
     }
     u32 cell = cx + cz * mDim;
     if (*(u32 *) hint >> 16 == cell) {
-        u32 i = *(u32 *) hint & 0xFFFF;
+        i = *(u32 *) hint & 0xFFFF;
         std::vector<u16> &tris = mCells[*(u32 *) hint >> 16];
         M3D_GRID_IN_TRIANGLE(mVerts, tris, i, x, z, scan);
         *(u32 *) hint = (u16) i | (cell << 16);
@@ -208,7 +560,7 @@ BOOL M3DGrid::IsOnGround(fx32 x, fx32 z, fx32 *hint) {
     }
 scan:
     std::vector<u16> &tris = mCells[cell];
-    for (u32 i = 0; i < tris.size(); i += 3) {
+    for (i = 0; i < tris.size(); i += 3) {
         M3D_GRID_IN_TRIANGLE(mVerts, tris, i, x, z, next);
         *(u32 *) hint = (u16) i | (cell << 16);
         return TRUE;
@@ -239,7 +591,7 @@ inline bool operator<(const MArchiveFile &a, const MArchiveFile &b) {
 void *M3DLoadModel(MArchiveFile file) {
     MScopedLock lock(&sMutex.mutex, TRUE);
     M3DCache::iterator it = sModelCache.find(file);
-    if (it != sModelCache.end()) {
+    if (it != M3D_CACHE_END(M3DCache, sModelStore)) {
         it->second.mRefs++;
         return it->second.mData;
     }
@@ -263,7 +615,7 @@ void M3DReleaseModel(MArchiveFile file) {
 void *M3DLoadAnim(MArchiveFile file) {
     MScopedLock lock(&sMutex.mutex, TRUE);
     M3DCache::iterator it = sAnimCache.find(file);
-    if (it != sAnimCache.end()) {
+    if (it != M3D_CACHE_END(M3DCache, sAnimStore)) {
         it->second.mRefs++;
         return it->second.mData;
     }
@@ -287,7 +639,7 @@ void M3DReleaseAnim(MArchiveFile file) {
 void *M3DLoadTex(MArchiveFile file) {
     MScopedLock lock(&sMutex.mutex, TRUE);
     M3DTexCache::iterator it = sTexCache.find(file);
-    if (it != sTexCache.end()) {
+    if (it != M3D_CACHE_END(M3DTexCache, sTexStore)) {
         it->second.mRefs++;
         return it->second.mData;
     }
@@ -474,3 +826,29 @@ void M3DModelResource::GetPalette(u32 *plttKey, u8 **palette, u32 *size) {
 #pragma auto_inline off
 template class std::__vec_deleter<u16, std::allocator<u16> >;
 template class std::__vec_deleter<M3DVec16, std::allocator<M3DVec16> >;
+
+// Constructs the caches (empty trees: no root, no size, the header linked to itself) and the mutex, in the game's
+// order (see sModelLink).
+static struct M3DStaticInit {
+    M3DStaticInit() {
+        sModelStore.w[0] = 0;
+        sModelStore.w[1] = 0;
+        sModelStore.w[3] = (u32) &sModelStore.w[1];
+        __register_global_object(
+            &sModelStore, (void *) _ZNSt3mapI12MArchiveFile13M3DCacheEntrySt4lessIS0_ESaISt4pairIKS0_S1_EEED1Ev,
+            &sModelLink);
+        sAnimStore.w[0] = 0;
+        sAnimStore.w[1] = 0;
+        sAnimStore.w[3] = (u32) &sAnimStore.w[1];
+        __register_global_object(
+            &sAnimStore, (void *) _ZNSt3mapI12MArchiveFile13M3DCacheEntrySt4lessIS0_ESaISt4pairIKS0_S1_EEED1Ev,
+            &sAnimLink);
+        sTexStore.w[0] = 0;
+        sTexStore.w[1] = 0;
+        sTexStore.w[3] = (u32) &sTexStore.w[1];
+        __register_global_object(
+            &sTexStore, (void *) _ZNSt3mapI12MArchiveFile11M3DTexEntrySt4lessIS0_ESaISt4pairIKS0_S1_EEED1Ev,
+            &sTexLink);
+        OS_InitMutex(&sMutex.mutex);
+    }
+} sStaticInit;

@@ -54,7 +54,7 @@ public:
             --p_;
             return *this;
         }
-        bool operator!=(const const_iterator &x) const { return p_ != x.p_; }
+        bool operator!=(const const_iterator &x) const { return !(p_ == x.p_); }
         bool operator==(const const_iterator &x) const { return p_ == x.p_; }
 
         const C *p_;
@@ -142,6 +142,7 @@ public:
     // Replaces [pos, pos + n) with [first, last) (the iterator tag picks the copy loop).
     basic_string &__replace(size_type pos, size_type n, const C *first, const C *last, random_access_iterator_tag);
     basic_string &assign(const C *first, const C *last);
+    static inline void __terminate(C *p, size_type n);
 
     // Short strings are stored in place.
     union {
@@ -299,6 +300,8 @@ typename basic_string<C, Traits, Alloc>::size_type basic_string<C, Traits, Alloc
     return npos;
 }
 
+// (A TU can leave it to another file, as the game's linker did: then no weak copy lands after its caller.)
+#ifndef MSL_STRING_COMPARE_ELSEWHERE
 template <class C, class Traits, class Alloc>
 int basic_string<C, Traits, Alloc>::compare(size_type pos, size_type n1, const C *s, size_type n2) const {
     const C *p;
@@ -327,6 +330,7 @@ int basic_string<C, Traits, Alloc>::compare(size_type pos, size_type n1, const C
     }
     return result;
 }
+#endif
 
 // The basic members, defined only where MSL_STRING_BASICS is (each file that emits one instantiates it).
 #ifdef MSL_STRING_BASICS
@@ -353,8 +357,13 @@ basic_string<C, Traits, Alloc>::~basic_string() {
 #ifdef MSL_STRING_REPLACE_DEFINITION
 // Replaces [pos, pos + n) with [first, last), growing onto the heap when it no longer fits. (A range from inside
 // the string itself is copied out first.)
-// NONMATCHING (both instances, ~99%): the game's TU pool puts the two terminator constants the other way round
-// (char), and numbers the in-place path's registers differently (wchar_t).
+// (The heap path ends through __terminate so its terminator constant is made after the in-place path's, which puts
+// the two in the game's pool order.)
+// The in-place copy's assign call passes a fourth argument, 0, that assign never reads: the game leaves the copy's
+// zeroing value in r3 for it (which is what gives that loop the game's registers). The game's assign takes only
+// (first, last), so the call goes through C declarations of the two instances' own symbols.
+extern "C" void _ZNSs6assignEPKcS0_(void *s, const void *first, const void *last, int);
+extern "C" void _ZNSbIwSt11char_traitsIwESaIwEE6assignEPKwS3_(void *s, const void *first, const void *last, int);
 template <class C, class Traits, class Alloc>
 basic_string<C, Traits, Alloc> &basic_string<C, Traits, Alloc>::__replace(size_type pos, size_type n, const C *first,
                                                                           const C *last, random_access_iterator_tag) {
@@ -406,7 +415,7 @@ basic_string<C, Traits, Alloc> &basic_string<C, Traits, Alloc>::__replace(size_t
         if (tail != 0) {
             Traits::copy(dst + n2, p + pos + rlen, tail);
         }
-        Traits::assign(buf[newSize], C());
+        __terminate(buf, newSize);
         if (wasLong) {
             ::operator delete(p);
         } else {
@@ -418,7 +427,11 @@ basic_string<C, Traits, Alloc> &basic_string<C, Traits, Alloc>::__replace(size_t
     } else {
         basic_string copy;
         if (tail != 0 && p + pos + n2 < last && last <= p + size) {
-            copy.assign(first, last);
+            if (sizeof(C) == 1) {
+                _ZNSs6assignEPKcS0_(&copy, first, last, 0);
+            } else {
+                _ZNSbIwSt11char_traitsIwESaIwEE6assignEPKwS3_(&copy, first, last, 0);
+            }
             const basic_string &c = copy;
             first = c.data();
         }
@@ -436,6 +449,11 @@ basic_string<C, Traits, Alloc> &basic_string<C, Traits, Alloc>::__replace(size_t
     return *this;
 }
 #endif
+
+template <class C, class Traits, class Alloc>
+inline void basic_string<C, Traits, Alloc>::__terminate(C *p, size_type n) {
+    Traits::assign(p[n], C());
+}
 
 // Makes room for n characters (never fewer than it holds), moving between the in-place buffer and the heap.
 template <class C, class Traits, class Alloc>
@@ -743,9 +761,9 @@ namespace std {
 template <class C, class Traits, class Alloc>
 basic_string<C, Traits, Alloc> operator+(const C *lhs, const basic_string<C, Traits, Alloc> &rhs) {
     basic_string<C, Traits, Alloc> result;
-    typename basic_string<C, Traits, Alloc>::size_type n = strlen(lhs);
     typename basic_string<C, Traits, Alloc>::size_type rn;
     const C *rp;
+    typename basic_string<C, Traits, Alloc>::size_type n = strlen(lhs);
     if (!rhs.is_long()) {
         rp = rhs.mShort.buf;
         rn = rhs.mShort.size;
@@ -754,8 +772,8 @@ basic_string<C, Traits, Alloc> operator+(const C *lhs, const basic_string<C, Tra
         rn = rhs.mLong.size;
     }
     result.reserve(n + rn);
-    result.__replace(0, 0, lhs, lhs + n, random_access_iterator_tag());
-    result.__replace(n, 0, rp, rp + rn, random_access_iterator_tag());
+    result.__replace(0, 0, lhs, lhs + n, random_access_iterator_tag())
+        .__replace(n, 0, rp, rp + rn, random_access_iterator_tag());
     return result;
 }
 #endif

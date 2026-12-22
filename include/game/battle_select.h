@@ -10,6 +10,8 @@
 #include "game/help.h"
 #include "game/dino_field_camera_hook.h"
 #include "m/seed_generator.h"
+#include "game/dino_battle_view_3d.h"
+#include "game/dino_battle.h"
 #include <vector>
 
 // A debug process that plays battles automatically.
@@ -20,7 +22,7 @@ public:
     virtual void Idle();
 
     MRandom *mRandom;           // 0x74
-    std::vector<u32> mUnk78;    // 0x78
+    std::vector<DinoBattleView3DEntry> mResults;   // 0x78: per pair of sides, the two and the battle's counts
 };
 
 class MInput;
@@ -33,7 +35,7 @@ public:
     virtual void Idle();
 
     u32 mUnk74;                 // 0x74
-    u32 mUnk78;                 // 0x78
+    int mUnk78;                 // 0x78: the battle number
     MInput *mInput;             // 0x7C
     MIndicator *mIndicator;     // 0x80
 };
@@ -60,9 +62,9 @@ public:
     u32 mUnk80;             // 0x80: by side, rows that show their unk5C value
     int mCount;             // 0x84: the rows
     u32 mUnk88;             // 0x88: the row the cursor is on
-    u32 mIds[6];            // 0x8C: by row, the creature
-    u32 mUnkA4[6];          // 0xA4: by row, the side's unk5C value
-    u32 mLevels[6];         // 0xBC: by row
+    int mIds[6];            // 0x8C: by row, the creature
+    int mUnkA4[6];          // 0xA4: by row, the side's unk5C value
+    int mLevels[6];         // 0xBC: by row
     class MIndicator *mHeader;      // 0xD4
     class MIndicator *mRows[6];     // 0xD8
     class MIndicator *mCursor;      // 0xF0
@@ -109,16 +111,31 @@ public:
 
 class IncValTask : public MTask {
 public:
+    IncValTask(int *value) {
+        mValue = value;
+    }
     virtual ~IncValTask();
     virtual void Execute();
 
     int *mValue;    // 0x10
 };
 
+// Runs the battle, counting its frames into the entry.
 class TimeCountTask : public MProcess {
 public:
+    TimeCountTask(DinoBattleView3DEntry *entry, DinoBattle *battle) : MProcess(NULL) {
+        mBattle = battle;
+        MTask *exit = MTaskExitTransfer::Create(this);
+        MTaskSet *serial = &mSerial;
+        serial->AddTail(battle);
+        serial->AddTail(exit);
+        entry->unk[2] = 0;
+        mParallel.AddTail(new IncValTask((int *)&entry->unk[2]));
+    }
     virtual ~TimeCountTask();
     virtual void Idle();
+
+    DinoBattle *mBattle;    // 0x74
 };
 
 #endif

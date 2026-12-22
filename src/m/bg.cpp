@@ -57,8 +57,8 @@ MBg::~MBg() {
     delete mPal;
 }
 
-// NONMATCHING: only the stack slots of the spilled loop variables differ.
 void MBg::SetMode(int mode) {
+    u32 i;
     const Mode *newMode = &sModes[mode];
     if (newMode == mMode) {
         return;
@@ -67,7 +67,7 @@ void MBg::SetMode(int mode) {
     MScreen *screens[4];
     int from[4];
     int to[4];
-    for (u32 i = 0; i < 4; i++) {
+    for (i = 0; i < 4; i++) {
         screens[i] = NULL;
     }
     u32 n = 0;
@@ -76,10 +76,8 @@ void MBg::SetMode(int mode) {
         n = 1;
     }
     {
-        u32 i = n;
+        i = n;
         if (i < mMode->text.count) {
-            int *f = from;
-            int *t = to;
             do {
                 u32 bg = mMode->text.start + i;
                 if (mScreens[bg] != NULL) {
@@ -89,10 +87,8 @@ void MBg::SetMode(int mode) {
                     u32 newBg = newMode->text.start + n;
                     screens[newBg] = mScreens[bg];
                     if (bg != newBg) {
-                        *f = bg;
-                        *t = newBg;
-                        f++;
-                        t++;
+                        from[count] = bg;
+                        to[count] = newBg;
                         count++;
                     }
                     n++;
@@ -103,10 +99,8 @@ void MBg::SetMode(int mode) {
     }
     n = 0;
     {
-        u32 i = 0;
+        i = 0;
         if (i < mMode->affine.count) {
-            int *f = &from[count];
-            int *t = &to[count];
             do {
                 u32 bg = mMode->affine.start + i;
                 if (mScreens[bg] != NULL) {
@@ -116,10 +110,8 @@ void MBg::SetMode(int mode) {
                     u32 newBg = newMode->affine.start + n;
                     screens[newBg] = mScreens[bg];
                     if (bg != newBg) {
-                        *f = bg;
-                        *t = newBg;
-                        f++;
-                        t++;
+                        from[count] = bg;
+                        to[count] = newBg;
                         count++;
                     }
                     n++;
@@ -130,10 +122,8 @@ void MBg::SetMode(int mode) {
     }
     n = 0;
     {
-        u32 i = 0;
+        i = 0;
         if (i < mMode->ext.count) {
-            int *f = &from[count];
-            int *t = &to[count];
             do {
                 u32 bg = mMode->ext.start + i;
                 if (mScreens[bg] != NULL) {
@@ -143,10 +133,8 @@ void MBg::SetMode(int mode) {
                     u32 newBg = newMode->ext.start + n;
                     screens[newBg] = mScreens[bg];
                     if (bg != newBg) {
-                        *f = bg;
-                        *t = newBg;
-                        f++;
-                        t++;
+                        from[count] = bg;
+                        to[count] = newBg;
                         count++;
                     }
                     n++;
@@ -157,10 +145,8 @@ void MBg::SetMode(int mode) {
     }
     n = 0;
     {
-        u32 i = 0;
+        i = 0;
         if (i < mMode->unk18.count) {
-            int *f = &from[count];
-            int *t = &to[count];
             do {
                 u32 bg = mMode->unk18.start + i;
                 if (mScreens[bg] != NULL) {
@@ -170,10 +156,8 @@ void MBg::SetMode(int mode) {
                     u32 newBg = newMode->unk18.start + n;
                     screens[newBg] = mScreens[bg];
                     if (bg != newBg) {
-                        *f = bg;
-                        *t = newBg;
-                        f++;
-                        t++;
+                        from[count] = bg;
+                        to[count] = newBg;
                         count++;
                     }
                     n++;
@@ -182,10 +166,10 @@ void MBg::SetMode(int mode) {
             } while (i < mMode->unk18.count);
         }
     }
-    for (u32 i = 0; i < 4; i++) {
+    for (i = 0; i < 4; i++) {
         mScreens[i] = screens[i];
-        if (screens[i] != NULL) {
-            screens[i]->SetBg(i);
+        if (mScreens[i] != NULL) {
+            mScreens[i]->SetBg(i);
         }
     }
     mMode = newMode;
@@ -362,9 +346,10 @@ MChr *MBg::CreateChr(int mode, u32 units, BOOL fromEnd) {
     }
     u32 addr = mVram->AllocAddr(MChr::GetVramSize(mode, units), fromEnd, sChrAligns[mode], 0x4000,
                                 sChrBoundaryCounts[mode], 0x40000);
+    u32 charOffset;
     u32 base = mVram->mBase;
     u32 charBase = (addr - base) >> 14;
-    u32 charOffset = charBase << 14;  // NONMATCHING: base and this get each other's places
+    charOffset = charBase << 14;
     mChrs[i] = new MChr(mDisplay, charBase, base + charOffset, addr, mode, units, 1);
     return mChrs[i];
 }

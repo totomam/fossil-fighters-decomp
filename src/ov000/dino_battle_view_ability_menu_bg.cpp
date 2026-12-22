@@ -28,6 +28,9 @@
 #include "nitro/mi.h"
 #include "game/dino_battle_view_ability_text_window.h"
 #include "game/dino_message.h"
+#include "game/dino_battle_view_kaseki_point_menu.h"
+#include "game/dino_battle_view.h"
+#include "m/input.h"
 
 extern "C" int data_ov000_021978dc;    // live ability menu BGs
 extern "C" const u32 data_0208a19c;     // frames before the ability menu takes input
@@ -56,22 +59,27 @@ struct AttackMenuBarStatics {
     const char *barPath;    // 0x04: the bar
     const char *noCost;     // 0x08
     const char *hitsPath;   // 0x0C: the hit count
-    u32 unk10;
+    const char *creatureMotionPath; // 0x10: the attacking creature's motion
     const char *bgPath;     // 0x14: the ability menu's BG
     const char *barPath1;   // 0x18: the bar, for attacks on several creatures
     const char *barPath2;   // 0x1C: the bar, with flag1
     void (DinoBattleViewAbilityMenuBG::*StateHidden_20)();
-    u8 unk28[0x48 - 0x28];
+    u8 unk28[0x30 - 0x28];
+    MPoint rowStep;         // 0x30: between the item bars
+    u8 unk38[0x48 - 0x38];
     MPoint mUnk7COffset;    // 0x48
     u32 unk50[2];
     MPoint mUnk80Offset;    // 0x58
     int barX;               // 0x60: the bar's x, unfocused
-    u8 unk64[0x70 - 0x64];
+    int barY;               // 0x64: the first bar's y
+    u8 unk68[0x70 - 0x68];
     void (DinoBattleViewAbilityMenuBG::*StateShow_70)();
 };
 struct AttackMenuBarStatics2 {
     int barFocusedFlagX;    // 0x00: focused, with mUnk94 set
-    u8 unk04[0x18 - 0x04];
+    u32 unk04;
+    MPoint chosenBarPos;    // 0x08: where the chosen attack's bar goes
+    u8 unk10[0x18 - 0x10];
     int barFocusedX;        // 0x18: focused (or unfocused with mUnk94 set)
     u32 unk1C;
     MPoint mUnk78Offset;    // 0x20
@@ -211,7 +219,11 @@ MRect AttackMenuBarMotion::GetFrame() {
     return mMotion->GetFrame();
 }
 
-// NONMATCHING: the game reads the menu's mUnk104 before calling GetUnkB4 (ours calls first), so flag3 gets spilled
+// The menu's battle view (through an inline, so it's read before GetUnkB4 is called).
+static inline void *DinoAbilityMenuView(DinoBattleViewUiAbilityMenu *menu) {
+    return menu->mUnk104;
+}
+
 DinoBattleViewUiAbilityMenuItem::DinoBattleViewUiAbilityMenuItem(DinoBattleViewUiAbilityMenu *menu, bool flag, bool flag3, u32 attack,
                                                                  u32 kind, u32 unk90) {
     mUnk88 = kind;
@@ -219,7 +231,7 @@ DinoBattleViewUiAbilityMenuItem::DinoBattleViewUiAbilityMenuItem(DinoBattleViewU
     mUnk90 = unk90;
     mUnk94 = flag;
     mMenu = menu;
-    mUnk98 = new AttackMenuBarMotion(mMenu->mUnk104, mMenu->GetUnkB4(), mUnk8C, mUnk88 == 2, flag, flag3, false);
+    mUnk98 = new AttackMenuBarMotion(DinoAbilityMenuView(mMenu), mMenu->GetUnkB4(), mUnk8C, mUnk88 == 2, flag, flag3, false);
     mTasks = new MParallelTaskSet();
     MTask *bar = mUnk98;
     MTaskSet *parallel = &mParallel;
@@ -319,8 +331,8 @@ extern "C" void func_ov000_0217b838() {
 
 
 // Only the first two menus at a time load the BG; the others share it.
-// NONMATCHING (99%): the scheduling of the Transfer call's point arguments.
 DinoBattleViewAbilityMenuBG::DinoBattleViewAbilityMenuBG() : MProcess(NULL) {
+    MPal *pal;
     if (data_ov000_021978dc >= 2) {
         mUnk10D4 = FALSE;
         mOffset.x = 0;
@@ -333,8 +345,9 @@ DinoBattleViewAbilityMenuBG::DinoBattleViewAbilityMenuBG() : MProcess(NULL) {
         mPicture = MPictureFile(std::string(data_ov000_021947ac.bgPath), 0);
         mBg = gCurrentDisplay->mBg;
         mText = mBg->CreateText(2, TRUE);
-        mText->mTextCntBits.colors256 = mPicture.IsUnk04();
-        MPal *pal = mBg->mPal;
+        int colors256 = mPicture.IsUnk04();
+        mText->mTextCntBits.colors256 = colors256;
+        pal = mBg->mPal;
         mPalBlock = pal->Alloc(mPicture.GetPaletteSize(), NULL, TRUE);
         mPalBlock->Load(mPicture.GetPalette(), 0, -1);
         mChr = mBg->CreateChr(mPicture.IsUnk04(), mPicture.GetChrSize(), TRUE);
@@ -389,9 +402,252 @@ void DinoBattleViewUiAbilityMenuItem::OnFocusChanged(BOOL focused) {
     }
 }
 
+// The attack helps' rects and texts.
+struct DinoBattleViewAbilityHelpDef {
+    u32 text;
+    MRect rect;
+};
+extern "C" DinoBattleViewAbilityHelpDef data_ov000_021949a0[3];
+extern "C" MRect data_ov000_02194950;     // the cancel help's rect
+extern "C" MPoint data_ov000_021947ec;    // the cost text's position
+extern "C" const u32 data_0208a190;       // the open slide's length
+extern const u32 gKasekiRockSizeText[];
+extern "C" const u32 data_0208a360;   // (gKasekiRockSizeText[5], which the game reaches by its own address)
+extern "C" DinoBattleViewAbilityTextWindow *func_ov000_0217c0b8(DinoBattleViewAbilityMenuBG *bg, BOOL rows);
+extern "C" MPoint func_ov000_02175b90(DinoBattleViewCreature *creature);
+extern "C" MTask *func_ov000_0218ec8c(u32 arg0, int arg1, BOOL *proceed);
+
+// The excavation settings' section at offset7C (the input repeat is at 0x1C and 0x20).
+static inline const int *DinoAbilityMenuRepeat(const DinoExcavateDefs *d) {
+    if (d->offset7C == 0) {
+        return NULL;
+    }
+    return (const int *) ((const u8 *) d + d->offset7C);
+}
+
+// Builds the menu: the helps, the creature's motion, an item bar per attack (sliding in one after another, linked
+// round in a loop), the cancel item, the cost text, the BG and its text windows; then opens it (after the tutorial,
+// if one shows).
+// NONMATCHING: the help loop's &mParallel takes the top spill slot (the game's lowest), and gKasekiRockSizeText[5]
+// folds the offset into the load.
+// (A non-member inline: the loop's hoisted &mParallel takes the game's slot.)
+static inline MTaskSet *DinoAbilityParallel(DinoBattleViewUiAbilityMenu *menu) {
+    return &menu->mParallel;
+}
+
+void DinoBattleViewUiAbilityMenu::OnStart() {
+    const DinoBattleViewAbilityHelpDef *def = data_ov000_021949a0;
+    for (u32 i = 0; i < 3; def++, i++) {
+        MTaskSet *parallel = DinoAbilityParallel(this);
+        mHelps[i] = new DinAttackItemHelp(def->rect, def->text, gLcd->GetBottomDisplay());
+        parallel->AddTail(mHelps[i]);
+    }
+    DinoBattleHelpBase *cancel =
+        new DinoBattleHelpBase(gLcd->GetBottomDisplay(), data_ov000_02194950, data_0208a360);
+    mParallel.AddTail(cancel);
+    SetSelectedItem(mHelps[0]);
+    for (u32 i = 0; i < 3; i++) {
+        AddEntry((u32) (DinoHelpItem *) mHelps[i], 2, (u32) (DinoHelpItem *) cancel);
+        if (i < 2) {
+            AddEntry((u32) (DinoHelpItem *) mHelps[i], 1, (u32) (DinoHelpItem *) mHelps[i + 1]);
+        }
+        if (i != 0) {
+            AddEntry((u32) (DinoHelpItem *) mHelps[i], 3, (u32) (DinoHelpItem *) mHelps[i - 1]);
+        }
+    }
+    AddEntry((u32) (DinoHelpItem *) cancel, 4, (u32) (DinoHelpItem *) mHelps[0]);
+    AddEntry((u32) (DinoHelpItem *) cancel, 1, 0);
+    AddEntry((u32) (DinoHelpItem *) cancel, 3, 0);
+
+    DinoBattleViewCreature *creature = ((DinoBattleView *) mUnk104)->FindCreatureByAC(mUnkC0);
+    ((DinoBattleView *) mUnk104)->GetUnkE4(((DinoBattleViewPlayer *) creature->GetUnkDC())->mUnkA8)->GetOpponent();
+    MSmartOam *oam = new MSmartOam(1, 0, 1);
+    MMotion *motion = new MMotion(std::string(data_ov000_021947ac.creatureMotionPath), oam, 0, 1);
+    motion->SetPosition(func_ov000_02175b90(creature));
+    motion->Play(1, 0);
+    motion->SetPriority(1);
+    motion->SetAnchor(0);
+    motion->Show();
+    ((DinoBattleViewPlayer *) creature->GetUnkDC())->SetMotions(motion, (MTask *) oam);
+
+    mUnkB4 = new MSmartOam(0x22, 0, 1);
+    mUnkB4->mHidden = TRUE;
+    mParallel.AddTail(mUnkB4->CreateShowTransfer());
+    GetInput()->SetRepeat(0xC0, DinoAbilityMenuRepeat(gDinoResource->GetExcavateDefs().Get())[7],
+                          DinoAbilityMenuRepeat(gDinoResource->GetExcavateDefs().Get())[8]);
+    gDinoResource->GetCreatureDef(mUnkBC);
+    MParallelTaskSet *slides = new MParallelTaskSet(TRUE);
+    mSerial.AddTail(slides);
+    int count = creature->CountAttacks();
+    int rows = count;
+    if (mUnkD4 && creature->GetSpecialAttack() != 0) {
+        rows = count + 1;
+    }
+    unkD0 = 5 - rows;
+    std::vector<DinoBattleViewUiAbilityMenuItem *> items;
+    for (int i = 0; i <= count; i++) {
+        u32 attack;
+        int kind = 0;
+        if ((u32) i < creature->CountAttacks()) {
+            attack = creature->GetAttack(i);
+        } else if (mUnkD4) {
+            attack = creature->GetSpecialAttack();
+            kind = 2;
+        } else {
+            continue;
+        }
+        if (attack == 0) {
+            continue;
+        }
+        mUnkCC++;
+        mItems[i] = new DinoBattleViewUiAbilityMenuItem(this, !(mUnkC4 & (1 << i)), (mUnkC8 & (1 << i)) != 0, attack,
+                                                        kind, i);
+        AddItem(mItems[i]);
+        int row = i + unkD0;
+        int x = data_ov000_021947ac.barX + data_ov000_021947ac.rowStep.x * row;
+        int y = data_ov000_021947ac.barY + data_ov000_021947ac.rowStep.y * row;
+        mItems[i]->GetBar();
+        MPoint start(x, y - 160);
+        MPoint to(x, y);
+        mItems[i]->SetBarPosition(start);
+        MSerialTaskSet *seq = new MSerialTaskSet(TRUE);
+        MTask *slide = func_ov000_0217a45c(mItems[i], start, to, 20, -1);
+        seq->AddTail(new MTimer((count - i) * (data_0208a190 / 7)));
+        seq->AddTail(slide);
+        slides->AddTail(seq);
+        items.push_back(mItems[i]);
+    }
+    u32 size = items.size();
+    if (size > 1) {
+        for (u32 j = 0; j < size; j++) {
+            AddLink(items[j], 2, items[(j + 1) % size]);
+            AddLink(items[j], 4, items[(j - 1 + size) % size]);
+        }
+    }
+    unk120 = (u32) new DinoBattleViewCancelMenuItem();
+    AddItem((MMenuItem *) unk120);
+    MFont *font = gDinoResource->CreateFont12(0, 10, 1);
+    mCostText = new MIndicator(new MTextCanvas(MPoint(0xF0, 0x20), gDinoResource->GetUnkTable(), 0, TRUE), font, 0);
+    mCostText->SetPriority(0);
+    mCostText->SetPosition(data_ov000_021947ec);
+    mParallel.AddTail(mCostText);
+    mBG = new DinoBattleViewAbilityMenuBG();
+    mParallel.AddTail(mBG);
+    unkF8 = (u32) func_ov000_0217c0b8(mBG, FALSE);
+    ((DinoBattleViewAbilityTextWindow *) unkF8)
+        ->StartAnime(MRect(16, 16, 16, 16), MRect(3, unkD0 * 3 + 2, 28, 17), 12, -1);
+    ((DinoBattleViewAbilityTextWindow *) unkF8)->Show();
+    mTextWindow = func_ov000_0217c0b8(mBG, TRUE);
+    mBG->SetOffset(MPoint(0, -192));
+    mParallel.AddTail(mBG->CreateOffsetAnime(MPoint(0, -192), MPoint(0, 0), data_0208a190, -1));
+    MTask *focus = CreateFocusItemTransfer(mItems[mUnkD8]);
+    MTask *show = mCostText->CreateShowTransfer();
+    MTask *showWindow = mTextWindow->CreateShowTask();
+    MTaskSet &serial = mSerial;
+    serial.AddTail(showWindow);
+    serial.AddTail(show);
+    serial.AddTail(focus);
+    MTask *tutorial = func_ov000_0218ec8c(((DinoBattleView *) mUnk104)->GetUnk12C(), 11, NULL);
+    if (tutorial != NULL) {
+        MTask *enable = new MenuEnableTask(this, TRUE);
+        MTask *disable = new MenuEnableTask(this, FALSE);
+        MTaskSet &serial2 = mSerial;
+        serial2.AddTail(disable);
+        serial2.AddTail(tutorial);
+        serial2.AddTail(enable);
+    }
+    if (!((u8 *) ((DinoBattleView *) mUnk104)->GetUnk12C())[0xD]) {
+        mSerial.AddTail(DinoHelpBase::CreateEnableTask());
+    }
+    mParallel.AddTail(mUnkB4);
+}
+
+extern "C" const u32 data_0208a1b4;     // the chosen bar's slide length
+extern "C" const MPoint data_ov000_02194834;
+extern "C" void func_ov000_021615b4(DinoBattleViewUnkE0 *field, AttackMenuBarMotion *bar,
+                                    DinoBattleViewAbilityMenuBG *bg, int y);
+
+// The background's vertical offset.
+static inline int DinoBgOffsetY(DinoBattleViewAbilityMenuBG *bg) {
+    return bg->GetOffset().y;
+}
+
+// Cancel closes the menu; an attack (when usable) slides the other bars off, moves the chosen one down with the BG,
+// hands a copy of its bar to the field and reports the choice.
+#pragma opt_common_subs off
+void DinoBattleViewUiAbilityMenu::OnDecide(MMenuItem *menuItem) {
+    DinoBattleViewUiAbilityMenuItem *item = (DinoBattleViewUiAbilityMenuItem *) menuItem;
+    if (menuItem == (MMenuItem *) unk120) {
+        BOOL proceed = TRUE;
+        MTask *tutorial = func_ov000_0218ec8c(((DinoBattleView *) mUnk104)->GetUnk12C(), 14, &proceed);
+        if (tutorial != NULL) {
+            mSerial.AddTail(tutorial);
+        }
+        if (proceed) {
+            DinoSoundPlaySe(0x63, 0);
+            Close();
+        }
+    } else if (!item->GetUnk94()) {
+        BOOL proceed = TRUE;
+        MTask *tutorial =
+            func_ov000_0218ec8c(((DinoBattleView *) mUnk104)->GetUnk12C(), item->GetUnk90() + 15, &proceed);
+        if (tutorial != NULL) {
+            mSerial.AddTail(tutorial);
+        }
+        if (proceed) {
+            DinoHelpBase::Disable();
+            MParallelTaskSet *slides = new MParallelTaskSet(TRUE);
+            for (int i = 0; i < (int) mUnkCC; i++) {
+                if (mItems[i] != item) {
+                    MPoint pos = mItems[i]->GetBarPosition();
+                    MPoint dest(368, pos.y);
+                    slides->AddTail(func_ov000_0217a45c(mItems[i], pos, dest, 20, 1));
+                }
+            }
+            slides->AddTail(DinoSoundCreatePlaySeTask(0x61, 0));
+            u32 row = unkD0 * 3 + item->GetUnk90() * 3;
+            ((DinoBattleViewAbilityTextWindow *) unkF8)
+                ->StartAnime(((DinoBattleViewAbilityTextWindow *) unkF8)->GetRect(), MRect(-1, row + 2, 32, row + 5),
+                             4, 0);
+            mTextWindow->Hide();
+            mCostText->Hide();
+            mSerial.AddTail(slides);
+
+            MParallelTaskSet *move = new MParallelTaskSet(TRUE);
+            MPoint from;
+            MPoint to(0, DinoBgOffsetY(mBG) + item->GetBarPosition().y - data_ov000_0219482c.chosenBarPos.y);
+            from = mBG->GetOffset();
+            MTask *bgSlide = mBG->CreateOffsetAnime(from, to, data_0208a1b4, -1);
+            MTask *barSlide = func_ov000_0217a45c(item, item->GetBarPosition(), data_ov000_0219482c.chosenBarPos,
+                                                  data_0208a1b4, -1);
+            move->AddTail(bgSlide);
+            move->AddTail(barSlide);
+
+            item->GetBar();
+            AttackMenuBarMotion *bar = new AttackMenuBarMotion(
+                (DinoBattleView *) mUnk104, ((DinoBattleView *) mUnk104)->mUnk10C, item->GetBar()->mFlags);
+            bar->Play(2);
+            bar->Hide();
+            bar->SetPosition(data_ov000_02194834);
+            mParallel.Remove(mBG);
+            DinoBattleViewUnkE0 *field = ((DinoBattleView *) mUnk104)->mUnkE0;
+            func_ov000_021615b4(field, bar, mBG, item->GetBarPosition().y);
+            MTask *post, *exit;
+            exit = MTaskExitTransfer::Create(this);
+            post = ((MMessageObserver *) mUnkB8)
+                       ->CreatePostTask(new DinoBattleViewUiAbilityMenuResult(mUnkC0, item->GetUnk90(), FALSE));
+            mSerial.AddTail(move, bar->CreateShowTask(), mBG->CreateSetPriorityTask(1),
+                            new AttackMenuBarMotion::SetPriorityTask(bar, 1), post, exit);
+        }
+    } else {
+        DinoSoundPlaySe(0x62, 0);
+    }
+}
+#pragma opt_common_subs reset
+
 #pragma auto_inline on
 
-extern "C" MTask *func_ov000_0218ec8c(u32 arg0, int arg1, BOOL *proceed);
+
 
 void DinoBattleViewUiAbilityMenu::OnIdle() {
     MTask *task = func_ov000_0218ec8c(((DinoBattleView *)mUnk104)->GetUnk12C(), -1, 0);
@@ -402,30 +658,32 @@ void DinoBattleViewUiAbilityMenu::OnIdle() {
 
 extern "C" const u32 data_0208a194;    // the close slide's length
 
-// NONMATCHING: the loop guard shares the zero-length branch's trampoline in the game; locals' slots differ.
+// (The anime re-reads the length: one use fewer for frames, which takes the game's spill slot.)
 void DinoBattleViewUiAbilityMenu::Close() {
     Disable();
     MParallelTaskSet *slides = NULL;
     u32 frames = data_0208a194;
     if (frames != 0) {
         slides = new MParallelTaskSet(TRUE);
-        for (int i = 0; i < (int)mUnkCC; i++) {
-            MPoint pos = mItems[i]->GetBarPosition();
-            MSerialTaskSet *seq = new MSerialTaskSet(TRUE);
-            MTask *slide = func_ov000_0217a45c(mItems[i], pos, MPoint(pos.x, pos.y - 192), 20, -1);
-            seq->AddTail(new MTimer(frames / 7 * i), slide);
-            slides->AddTail(seq);
+        // (The count check before the loop is the game's: its loop entry tests twice.)
+        int i = 0;
+        if ((int)mUnkCC > 0) {
+            for (; i < (int)mUnkCC; i++) {
+                MPoint pos = mItems[i]->GetBarPosition();
+                MSerialTaskSet *seq = new MSerialTaskSet(TRUE);
+                MPoint dest(pos.x, pos.y - 192);
+                MTask *slide = func_ov000_0217a45c(mItems[i], pos, dest, 20, -1);
+                seq->AddTail(new MTimer(frames / 7 * i), slide);
+                slides->AddTail(seq);
+            }
         }
     }
     mTextWindow->Hide();
     mCostText->Hide();
+    MPoint from;
     MPoint to(0, -192);
-    MPoint from = mBG->mUnk10D4 ? mBG->mText->GetOffset() : mBG->mOffset;
-    if (mBG->mUnk10D4) {
-        mParallel.AddTail(mBG->mText->CreateOffsetAnime(from, to, frames, 1));
-    } else {
-        mParallel.AddTail(new MTimer(1));
-    }
+    from = mBG->mUnk10D4 ? mBG->mText->GetOffset() : mBG->mOffset;
+    mParallel.AddTail(mBG->mUnk10D4 ? mBG->mText->CreateOffsetAnime(from, to, data_0208a194, 1) : new MTimer(1));
     if (slides != NULL) {
         mSerial.AddTail(slides);
     }
@@ -438,7 +696,6 @@ void DinoBattleViewUiAbilityMenu::Close() {
 extern "C" u32 data_0208a36c[];
 extern "C" u32 data_0208a364[];
 extern "C" u32 data_ov000_0219492c[];
-extern "C" u32 data_ov000_021949ac[];
 extern "C" u32 data_0208a368[];
 static struct DinoBattleViewAbilityMenuBgStaticInit {
     DinoBattleViewAbilityMenuBgStaticInit() {
@@ -462,21 +719,21 @@ static struct DinoBattleViewAbilityMenuBgStaticInit {
         DINO_POOL_WORD(data_ov000_021947ac, 0x5c) = -6;
         DINO_POOL_WORD(data_ov000_021947ac, 0x48) = 49;
         DINO_POOL_WORD(data_ov000_021947ac, 0x4c) = -8;
-        DINO_POOL_WORD(data_ov000_0219492c, 0x74) = DINO_POOL_WORD(data_0208a36c, 0x0);
+        DINO_POOL_WORD(data_ov000_0219492c, 0x74) = (s32)data_0208a36c[0];
         DINO_POOL_WORD(data_ov000_0219492c, 0x78) = 0;
         DINO_POOL_WORD(data_ov000_0219492c, 0x7c) = 0;
-        DINO_POOL_WORD(data_ov000_021949ac, 0x0) = 127;
-        DINO_POOL_WORD(data_ov000_021949ac, 0x4) = 22;
-        DINO_POOL_WORD(data_ov000_021949ac, 0x8) = DINO_POOL_WORD(data_0208a368, 0x0);
-        DINO_POOL_WORD(data_ov000_021949ac, 0xc) = 123;
-        DINO_POOL_WORD(data_ov000_021949ac, 0x10) = 0;
-        DINO_POOL_WORD(data_ov000_021949ac, 0x14) = 145;
-        DINO_POOL_WORD(data_ov000_021949ac, 0x18) = 22;
-        DINO_POOL_WORD(data_ov000_021949ac, 0x1c) = DINO_POOL_WORD(data_0208a364, 0x0);
-        DINO_POOL_WORD(data_ov000_021949ac, 0x20) = 141;
-        DINO_POOL_WORD(data_ov000_021949ac, 0x24) = 0;
-        DINO_POOL_WORD(data_ov000_021949ac, 0x28) = 189;
-        DINO_POOL_WORD(data_ov000_021949ac, 0x2c) = 22;
+        DINO_POOL_WORD(data_ov000_0219492c, 0x80) = 127;
+        DINO_POOL_WORD(data_ov000_0219492c, 0x84) = 22;
+        DINO_POOL_WORD(data_ov000_0219492c, 0x88) = (s32)data_0208a368[0];
+        DINO_POOL_WORD(data_ov000_0219492c, 0x8c) = 123;
+        DINO_POOL_WORD(data_ov000_0219492c, 0x90) = 0;
+        DINO_POOL_WORD(data_ov000_0219492c, 0x94) = 145;
+        DINO_POOL_WORD(data_ov000_0219492c, 0x98) = 22;
+        DINO_POOL_WORD(data_ov000_0219492c, 0x9c) = (s32)data_0208a364[0];
+        DINO_POOL_WORD(data_ov000_0219492c, 0xa0) = 141;
+        DINO_POOL_WORD(data_ov000_0219492c, 0xa4) = 0;
+        DINO_POOL_WORD(data_ov000_0219492c, 0xa8) = 189;
+        DINO_POOL_WORD(data_ov000_0219492c, 0xac) = 22;
         DINO_POOL_WORD(data_ov000_0219492c, 0x24) = 0;
         DINO_POOL_WORD(data_ov000_0219492c, 0x28) = 145;
         DINO_POOL_WORD(data_ov000_0219492c, 0x2c) = 255;

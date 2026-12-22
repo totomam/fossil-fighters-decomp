@@ -263,7 +263,7 @@ public:
 
 class DinoEventExecCharaMoveVector : public MProcess {
 public:
-    DinoEventExecCharaMoveVector(DinoEventLoop *event, u32 chara, u16 direction, u32 a, u32 b, u32 c, u8 d);
+    DinoEventExecCharaMoveVector(DinoEventLoop *event, u32 chara, u16 direction, MFx32 a, u32 b, u32 c, u8 d);
     virtual ~DinoEventExecCharaMoveVector();
     virtual void Idle();
 
@@ -326,14 +326,23 @@ public:
     virtual ~DinoEventExecAutoWarp();
     virtual void Idle();
 
+    // Fades the bgm out if the region's differs, fades out (mUnk84) while the focus steps back (unless mUnk80 is -1),
+    // then plays a sound for the first chara reacting and the first one near the focus.
+    void StateStart();
     void StateWarp();
+    // Plays the region's bgm, fades in (by the area's kind) and walks the focus out of the area it arrived in (its
+    // followers placed behind), then exits.
+    void StateArrive();
 
     void (DinoEventExecAutoWarp::*mState)(); // 0x74
     DinoEventLoop *mEvent;  // 0x7C
-    u32 mUnk80;             // 0x80
+    u32 mUnk80;             // 0x80: the direction the focus steps in
     u32 mUnk84;             // 0x84
-    u32 mUnk88;             // 0x88
-    u8 unk8C[0x9C - 0x8C];
+    u32 mUnk88;             // 0x88: the region
+    u32 mBgm;               // 0x8C
+    u32 mNewBgm;            // 0x90
+    u32 mScene;             // 0x94
+    u32 mNewScene;          // 0x98
 };
 
 class DinoEventExecCamera : public MTransfer {
@@ -392,7 +401,7 @@ public:
 
 class DinoEventExecStartWander : public MTransfer {
 public:
-    DinoEventExecStartWander(DinoEventLoop *event, u32 chara, u32 a, u32 b, u32 c, u32 d);
+    DinoEventExecStartWander(DinoEventLoop *event, u32 chara, u32 a, u32 b, MFx32 c, MFx32 d);
     virtual ~DinoEventExecStartWander();
     virtual void Transfer();
 
@@ -403,7 +412,7 @@ public:
 
 class DinoEventExecStartWatch : public MTransfer {
 public:
-    DinoEventExecStartWatch(DinoEventLoop *event, u32 chara, DinoCharaWatch watch);
+    DinoEventExecStartWatch(DinoEventLoop *event, u32 chara, MFx32 a, MFx32 b, MFx32 c, MFx32 d, u32 e);
     virtual ~DinoEventExecStartWatch();
     virtual void Transfer();
 
@@ -460,6 +469,7 @@ public:
 
 class DinoEventExecChoice2 : public MProcess {
 public:
+    DinoEventExecChoice2(DinoEventLoop *event, u32 var, u32 text);
     virtual ~DinoEventExecChoice2();
     virtual void Idle();
 
@@ -612,6 +622,7 @@ public:
     void StateStart();
     void StateAskSwap();
     void StateAnswered();
+    void StateChooseSwap();
     void StateChosen();
     void StateConfirmed();
     void StateSwap();
@@ -777,6 +788,7 @@ public:
     DinoEventLoop *mEvent;  // 0x10
     u32 mChara;         // 0x14
     u32 mMotion;        // 0x18
+    u8 unk1C[0x24 - 0x1C];
 };
 
 class DinoEventExecChrEffect : public MTransfer {
@@ -788,6 +800,7 @@ public:
     DinoEventLoop *mEvent;  // 0x10
     u32 mChara;         // 0x14
     u32 mEffect;        // 0x18
+    u8 unk1C[0x24 - 0x1C];
 };
 
 class DinoEventExecKeyWait : public MProcess {
@@ -1216,10 +1229,16 @@ public:
 
     void StateStartEffect();
     void StateCloseField();
+    void StateOrderSelect();
     void StateUnloadOverlays();
+    void StateBattle();
+    void StateResult();
     void StateLoadOverlays();
     void StateReviveStatus();
     void StateResetDisplays();
+    // Shows the next creature that levelled up (its image grows in from white with a message), or stops the bgm
+    // when there are none left.
+    void StateLevelUp();
     void StateOpenField();
     void StateFadeOut();
     // Restarts the game into the demo battle's follow-up (after a demo battle).
@@ -1230,8 +1249,9 @@ public:
     u32 mUnk80;                     // 0x80: 0 shows the battle start effect
     u32 mBattle;                    // 0x84
     u32 mUnk88;                     // 0x88
-    u8 mUnk8C;                      // 0x8C
-    u8 unk8D[3];
+    u8 mUnk8C;                      // 0x8C: the battle's result
+    u8 mUnk8D;                      // 0x8D
+    u8 mUnk8E;                      // 0x8E
     u32 mUnk90[3];
     DinoEventReviveCreature mCreatures[5];  // 0x9C
     DinoEventReviveCreature mCreatures2[5]; // 0x114
@@ -1243,7 +1263,7 @@ public:
 
 class DinoEventExecStartPatrol : public MTransfer {
 public:
-    DinoEventExecStartPatrol(DinoEventLoop *event, u32 chara, u32 a, u32 b, u32 c, const std::vector<u32> &route);
+    DinoEventExecStartPatrol(DinoEventLoop *event, u32 chara, u32 a, u32 b, MFx32 c, const std::vector<u32> &route);
     virtual ~DinoEventExecStartPatrol();
     virtual void Transfer();
 

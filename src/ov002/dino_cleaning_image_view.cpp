@@ -35,33 +35,40 @@ DinoCleaningImageView::~DinoCleaningImageView() {
     }
 }
 
-// NONMATCHING (with the file built ipa, as its vector instances need): push_back's tag temporaries swap stack
-// slots.
+// (The push through a static inline taking the pointer by const reference gives push_back's tag temporaries the
+// game's stack slots.)
+static inline void DinoPushImage(std::vector<DinoCleaningImage *> &v, DinoCleaningImage *const &image) {
+    v.push_back(image);
+}
+
 void DinoCleaningImageView::AddImage(DinoCleaningImage *image) {
     image->mView = this;
-    mImages.push_back(image);
+    DinoPushImage(mImages, image);
 }
 
 DinoCleaningImage *DinoCleaningImageView::GetImage(int index) {
     return mImages[index];
 }
 
-// NONMATCHING: the game keeps start (0) in a register instead of folding it.
+// (start is set twice, so the game keeps its 0 in a register.)
 void DinoCleaningImageView::CreatePalAnimes() {
-    u32 start = 0;
+    u32 start;
 
     mPalTasks->Clear();
+    start = 0;
     mImages[0]->CreatePalAnimes(mPalTasks, mPal, start, 0x8000);
-    mImages[1]->CreatePalAnimes(mPalTasks, mPal, start + mImages[0]->CountPalettes(), 0xFFFF);
+    start += mImages[0]->CountPalettes();
+    mImages[1]->CreatePalAnimes(mPalTasks, mPal, start, 0xFFFF);
 }
 
-// NONMATCHING: as CreatePalAnimes.
 void DinoCleaningImageView::LoadPalettes() {
-    u32 start = 0;
+    u32 start;
 
     mPalTasks->Clear();
+    start = 0;
     mImages[0]->LoadPalettes(mPal, start);
-    mImages[1]->LoadPalettes(mPal, start + mImages[0]->CountPalettes());
+    start += mImages[0]->CountPalettes();
+    mImages[1]->LoadPalettes(mPal, start);
 }
 
 void DinoCleaningImageView::Move(int x, int y) {
@@ -102,7 +109,7 @@ u32 DinoCleaningImageView::GetPlaneMask() {
     return 1 << mScreen->mBg;
 }
 
-void DinoCleaningImageView::CreateOam() {
+void DinoCleaningImageView::CreateOam(MRandom *random) {
     mOam = new MSmartOam(300, 50, TRUE);
     mOamTasks->AddTail(mOam);
 }
@@ -139,7 +146,9 @@ void DinoCleaningImage::SetCellLayer(int row, int col, u32 layer) {
     }
 }
 
-// NONMATCHING: 99.9%, the offset point and SetOffset's copy of it swap stack slots.
+// Moves the screen down a line. (The offset point is built inside the inline, which gives the game's temp slots.)
+static inline void DinoOffsetScreen(MIndexBitmap *screen) { screen->SetOffset(MPoint(0, 1)); }
+
 void DinoCleaningImageView::CreateScreen() {
     std::vector<DinoCleaningImage *>::iterator it;
     u32 count = 0;
@@ -150,7 +159,7 @@ void DinoCleaningImageView::CreateScreen() {
     mPal = bg->mPal->Alloc(count, NULL, TRUE);
     MIndexBitmap *screen = bg->CreateIndexBitmap(1, TRUE);
     mScreen = screen;
-    screen->SetOffset(MPoint(0, 1));
+    DinoOffsetScreen(screen);
     u32 start = 0;
     for (it = mImages.begin(); it != mImages.end(); ++it) {
         (*it)->Build((u32)mPal, start);
@@ -184,11 +193,15 @@ void DinoCleaningImageView::CreateScreen() {
 
 // The pooled constants the code reads.
 extern "C" struct {
-    u8 unk00[0x10];
+    u8 unk00[0xC];
+    int mMinDirt;           // 0x0C: the least dirt a cell keeps when the last dust is taken off
     const char *mMotionPath;    // 0x10
     u8 unk14[0x3C - 0x14];
     MPoint mCellOrigin;     // 0x3C: (2, 2)
+    u8 unk44[0xB8 - 0x44];
+    MRect mDustBounds;      // 0xB8: where landing dust dirties the image (built by the __sinit)
 } data_ov002_021646e4;
+extern "C" const int data_ov002_021646f0;   // (the pool's +0xC, by its own symbol)
 
 DinoCleaningImageView::DinoCleaningImageView()
     : MFixedSizeView(MPoint(256, 192)), mKeepPal(FALSE), mDisplay(gCurrentDisplay), mPos(0, 0), mDirtSum(0, 0),
@@ -237,7 +250,6 @@ inline void DinoCleaningImageView::Assign(const DinoCleaningImageView &src) {
     mPalTasks = src.mPalTasks;
 }
 
-// NONMATCHING: scheduling, the game stores the offset and rect temporaries in another order.
 DinoCleaningImageView::DinoCleaningImageView(const DinoCleaningImageView &other) : mMotion(other.mMotion) {
     Assign(other);
     mKeepPal = TRUE;
@@ -252,8 +264,55 @@ DinoCleaningImageView::DinoCleaningImageView(const DinoCleaningImageView &other)
     }
     MIndexBitmap *screen = mDisplay->mBg->CreateIndexBitmap(1, TRUE);
     mScreen = screen;
-    screen->SetOffset(MPoint(0, 1));
+    DinoOffsetScreen(screen);
     ((MIndexBitmap *)mScreen)->Fill(MRect(0, 0, 256, 256), 0);
+}
+
+inline DinoCleaningNewDust::DinoCleaningNewDust(MSmartOam *oam, DinoCleaningImageView *view, MFx32Point from,
+                                                MFx32Point to, MFx32 height)
+    : MProcess(NULL) {
+    mView = view;
+    mFrom = from;
+    mTo = to;
+    mHeight = height;
+    mFrame = MFx32(0);
+    mDuration = MFx32(20);
+    mMotion = new MMotion(MMotionFile(view->mMotion), oam, 0, 1);
+    mMotion->SetPriority(2);
+    mMotion->SetAnchor(3);
+    mMotion->Play(1, 0);
+    mMotion->Show();
+    mParallel.AddTail(mMotion);
+}
+
+// The view's random numbers (a linear congruential generator). (Returning from a scope that holds an object changes
+// how 0215a7b4 schedules the result, as in the game.)
+static inline u32 DinoCleaningRand(u32 *seed) {
+    {
+        *seed = *seed * 0x41C64E6D + 0x3039;
+        MFx32 r = MFx32::FromRaw(*seed);
+        return r.v;
+    }
+}
+
+// The unit vector at angle.
+static inline MFx32Point DinoDirection(u16 angle) {
+    return MFx32Point(MFx32::FromRaw(FX_CosIdx(angle)), MFx32::FromRaw(FX_SinIdx(angle)));
+}
+
+// The point in fixed point.
+static inline MFx32Point DinoToFx(MPoint p) {
+    return MFx32Point(MFx32(p.x), MFx32(p.y));
+}
+
+// Brushes a bit of dust off at pos, flying a random distance in a random direction.
+// (The dust's ctor takes the oam first, which puts its load between the end point's y and x, as in the game.)
+extern "C" void func_ov002_0215a4fc(DinoCleaningImageView *view, MPoint pos) {
+    u16 angle = (int)(u16)DinoCleaningRand(view->mSeed);  // (truncated twice, as the game does)
+    MFx32Point move = MFx32Point(MFx32::FromRaw(FX_CosIdx(angle)), MFx32::FromRaw(FX_SinIdx(angle))) *
+                      MFx32((int)((DinoCleaningRand(view->mSeed) & 0x7FFFFFFF) % 40));
+    MFx32 height = MFx32((int)((DinoCleaningRand(view->mSeed) & 0x7FFFFFFF) % 10));
+    view->mOamTasks->AddHead(new DinoCleaningNewDust(view->mOam, view, DinoToFx(pos), DinoToFx(pos) + move, height));
 }
 
 // a - b. (Taking a by value and returning it keeps both points on the stack, as the game's code does.)
@@ -286,6 +345,88 @@ MFx32 DinoCleaningImageView::GetDirtRatio() {
     return MFx32(100) * MFx32(count) / MFx32(36 * 28);
 }
 
+// std::max on a pooled operand: its value read through the pool, the operand returned by its own symbol.
+static inline const int &DinoMaxPooled(const int &a, const int &aNamed, const int &b) {
+    return a < b ? b : aNamed;
+}
+
+inline DinoCleaningLastDust::DinoCleaningLastDust(MSmartOam *oam, DinoCleaningImageView *view, MFx32Point from,
+                                                  MFx32Point to)
+    : MProcess(NULL) {
+    unk74 = (u32)view;
+    mFrom = from;
+    mTo = to;
+    mFrame = MFx32(0);
+    mDuration = MFx32(10);
+    mMotion = new MMotion(MMotionFile(view->mMotion), oam, 0, 1);
+    mMotion->SetPriority(2);
+    mMotion->SetAnchor(3);
+    mMotion->Play(1, 0);
+    mMotion->Show();
+    mParallel.AddTail(mMotion);
+}
+
+// Takes up to 20 random bits of dirt off (a cell keeps mMinDirt), the first 6 flying off away from the dirt's centre.
+// NONMATCHING: 95.8%: the game keeps the picked column in r5 (the row re-read from cell) where ours spills it, and
+// it stores away to its slot (8 bytes more frame); sharing one col variable with the first loop gives the game's
+// low spill slots once that spill is gone.
+extern "C" void func_ov002_0215a7b4(DinoCleaningImageView *view) {
+    std::vector<DinoCleaningStatusEntry>::iterator it;
+    DinoCleaningStatusEntry cell;
+    MFx32Point centre;
+    MFx32Point from;
+    MFx32Point away;
+    MFx32Point to;
+    DinoCleaningStatusEntry dirty;
+    if (view->mOam == NULL) {
+        return;
+    }
+    view->mUnkDA04.clear();
+    for (int col = 0; col < 28; col++) {
+        for (int row = 0; row < 36; row++) {
+            if (view->mCells[row][col] != 0) {
+                dirty.unk4 = col;
+                dirty.unk0 = row;
+                const DinoCleaningStatusEntry &c = dirty;
+                view->mUnkDA04.push_back(c);
+            }
+        }
+    }
+    for (u32 n = 0; n < 20; n++) {
+        u32 size = view->mUnkDA04.size();
+        if (size == 0) {
+            return;
+        }
+        it = view->mUnkDA04.begin() + (DinoCleaningRand(view->mSeed) & 0x7FFFFFFF) % size;
+        cell = *it;
+        centre = DinoToFx(view->mDirtSum / (int)view->mUnkD9E0);
+        MPoint d = DinoPointSub(*(const MPoint *)&cell, data_ov002_021646e4.mCellOrigin);
+        int x = d.x * 8 + (d.y & 1) * 4;
+        int y = d.y * 8;
+        u32 row = cell.unk0;
+        u32 col = cell.unk4;
+        u32 left = DinoMaxPooled(data_ov002_021646e4.mMinDirt, data_ov002_021646f0,
+                                 view->mCells[row][col] - 3);
+        int taken = view->mCells[row][col] - left;
+        view->mDirtSum.x -= x * taken;
+        view->mDirtSum.y -= y * taken;
+        view->mUnkD9E0 -= view->mCells[row][col] - left;
+        view->mCells[row][col] = left;
+        view->mDirty[row][col] = TRUE;
+        if (view->mCells[row][col] == 0) {
+            view->mUnkDA04.erase(it);
+        }
+        if (n < 6) {
+            MPoint e = DinoPointSub(*(const MPoint *)&cell, data_ov002_021646e4.mCellOrigin);
+            from = DinoToFx(MPoint(e.x * 8 + (e.y & 1) * 4, e.y * 8));
+            away = from - centre;
+            u16 spread = DinoCleaningRand(view->mSeed) & 0x3FFF;
+            to = from + DinoDirection(FX_Atan2Idx(away.y.v, away.x.v) + spread - 0x2000) * MFx32(50);
+            view->mOamTasks->AddHead(new DinoCleaningLastDust(view->mOam, view, from, to));
+        }
+    }
+}
+
 void DinoCleaningImageView::SetScale(MFx32 scale) {
     mScreen->SetCenter(128, 108);
     mScreen->SetScale(scale, scale);
@@ -301,6 +442,40 @@ void DinoCleaningImageViewScaleAnime::Apply(int step) {
     mView->SetScale(scale);
 }
 
+// mFrame++: steps a frame on, giving the frame it was.
+static inline MFx32 operator++(MFx32 &a, int) {
+    MFx32 old = a;
+    a += MFx32(1);
+    return old;
+}
+
+// The point in whole pixels.
+static inline MPoint DinoToPoint(MFx32Point p) {
+    return MPoint(MFx32ToInt(p.x), MFx32ToInt(p.y));
+}
+
+// The image cell under a pixel (odd rows of cells sit half a cell to the right).
+static inline MPoint DinoToCell(MPoint p) {
+    int x = p.x - ((p.y & 8) >> 1);
+    return MPoint((x >> 3) + data_ov002_021646e4.mCellOrigin.x, (p.y >> 3) + data_ov002_021646e4.mCellOrigin.y);
+}
+
+// Flies in an arc from mFrom to mTo (mHeight at the top), then dirties the cell it lands on.
+void DinoCleaningNewDust::Idle() {
+    if (mFrame++ >= mDuration) {
+        if (data_ov002_021646e4.mDustBounds.Contains(DinoToPoint(mTo))) {
+            MPoint cell = DinoToCell(DinoToPoint(mTo));
+            mView->AddDirt(cell.x, cell.y);
+        }
+        Exit();
+        return;
+    }
+    MFx32Point pos = mFrom + (mTo - mFrom) * mFrame / mDuration;
+    MFx32 s = mFrame / (mDuration / MFx32(2)) - MFx32(1);
+    MFx32 h = (MFx32(1) - s * s) * mHeight;
+    mMotion->SetPosition(MFx32ToInt(pos.x), MFx32ToInt(pos.y - h));
+}
+
 #pragma auto_inline off
 
 DinoCleaningNewDust::~DinoCleaningNewDust() {
@@ -309,19 +484,14 @@ DinoCleaningNewDust::~DinoCleaningNewDust() {
 DinoCleaningLastDust::~DinoCleaningLastDust() {
 }
 
-// NONMATCHING: 97.8%, stack slots only (the game copies the duration once, for the comparison, yet loads it before
-// the frame is advanced).
+// Slides from mFrom to mTo.
 void DinoCleaningLastDust::Idle() {
-    MFx32 duration = mDuration;
-    MFx32 frame = mFrame;
-    mFrame += MFx32(1);
-    if (frame >= duration) {
+    if (mFrame++ >= mDuration) {
         Exit();
         return;
     }
     MFx32Point pos = mFrom + (mTo - mFrom) * mFrame / mDuration;
-    MFx32Point p = pos;
-    mMotion->SetPosition(MPoint(MFx32ToInt(p.x), MFx32ToInt(p.y)));
+    mMotion->SetPosition(DinoToPoint(pos));
 }
 
 DinoCleaningImageViewScaleAnime::~DinoCleaningImageViewScaleAnime() {

@@ -4,6 +4,7 @@
 
 #include "m/message.h"
 #include "m/observer.h"
+#include "m/geometry.h"
 #include "game/dino_backup.h"
 
 class DinoDummyMessage : public MMessage {
@@ -72,6 +73,13 @@ public:
         mUnk30 = unk30;
         mUnk34 = 0;
     }
+    DinoBattleModelPlayerBeginSignal(u32 side, u32 seed, const char *name, u32 unk2C, u32 unk30, u8 unk34)
+        : MMessage(0x10005), mUnk0C(side), mUnk10(seed) {
+        MI_CpuCopy8(name, mUnk14, sizeof(mUnk14));
+        mUnk2C = unk2C;
+        mUnk30 = unk30;
+        mUnk34 = unk34;
+    }
     virtual u32 GetSize() { return 48; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -105,8 +113,9 @@ class DinoBattleModelCreatureBeginSignal : public MMessage {
 public:
     DinoBattleModelCreatureBeginSignal() : MMessage(0x10006) {}
     // (Takes a side's 0x18-byte creature entry, DinoBattleSide::Creature.)
-    template <class C>
-    DinoBattleModelCreatureBeginSignal(u32 side, u32 slot, C creature, u32 unk2C, u32 unk30)
+    // (unk30 is taken as given: the CPU controller passes a 4-byte struct, copied on the stack.)
+    template <class C, class U>
+    DinoBattleModelCreatureBeginSignal(u32 side, u32 slot, C creature, u32 unk2C, U unk30)
         : MMessage(0x10006), mUnk0C(side), mUnk10(slot) {
         *(C *)mUnk14 = creature;
         mUnk2C = unk2C;
@@ -140,6 +149,13 @@ public:
 class DinoBattleViewCreatureBeginSignal : public MMessage {
 public:
     DinoBattleViewCreatureBeginSignal() : MMessage(0x10007) {}
+    // (Takes the creature's 0x18-byte state, like DinoBattleModelCreatureBeginSignal.)
+    template <class C>
+    DinoBattleViewCreatureBeginSignal(u32 side, u32 id, u32 slot, C creature, u32 unk30)
+        : MMessage(0x10007), mUnk0C(side), mUnk10(id), mUnk14(slot) {
+        *(C *)mUnk18 = creature;
+        mUnk30 = unk30;
+    }
     virtual u32 GetSize() { return 44; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -168,6 +184,13 @@ public:
 class DinoBattleViewPlayerBeginSignal : public MMessage {
 public:
     DinoBattleViewPlayerBeginSignal() : MMessage(0x10008) {}
+    DinoBattleViewPlayerBeginSignal(u32 side, const void *name, u32 kasekiPoints, u32 unk34, u8 unk38)
+        : MMessage(0x10008), mUnk0C(side) {
+        MI_CpuCopy8(name, mUnk10, sizeof(mUnk10));
+        mUnk30 = kasekiPoints;
+        mUnk34 = unk34;
+        mUnk38 = unk38;
+    }
     virtual u32 GetSize() { return 52; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -197,6 +220,7 @@ public:
 class DinoBattleViewEffectGameBeginRequest : public MMessage {
 public:
     DinoBattleViewEffectGameBeginRequest() : MMessage(0x10009) {}
+    DinoBattleViewEffectGameBeginRequest(u32 a) : MMessage(0x10009), mUnk0C(a) {}
     virtual u32 GetSize() { return 8; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -225,6 +249,7 @@ public:
 class DinoBattleViewEffectTurnBeginRequest : public MMessage {
 public:
     DinoBattleViewEffectTurnBeginRequest() : MMessage(0x1000B) {}
+    DinoBattleViewEffectTurnBeginRequest(u32 a, u32 b) : MMessage(0x1000B), mUnk0C(a), mUnk10(b) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -269,6 +294,7 @@ public:
 class DinoBattleModelPlayerTurnBeginRequst : public MMessage {
 public:
     DinoBattleModelPlayerTurnBeginRequst() : MMessage(0x1000E) {}
+    DinoBattleModelPlayerTurnBeginRequst(u32 a, u32 b) : MMessage(0x1000E), mUnk0C(a), mUnk10(b) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -339,7 +365,8 @@ public:
 class DinoBattleViewUiRootMenuResult : public MMessage {
 public:
     DinoBattleViewUiRootMenuResult() : MMessage(0x10011) {}
-    DinoBattleViewUiRootMenuResult(u32 a, u32 b, u32 c) : MMessage(0x10011) {
+    // (The choice comes last: the game loads it first.)
+    DinoBattleViewUiRootMenuResult(u32 b, u32 c, u32 a) : MMessage(0x10011) {
         mUnk0C = a;
         mUnk10 = b;
         mUnk14 = c;
@@ -433,6 +460,7 @@ public:
 class DinoBattleModelTurnEndRequest : public MMessage {
 public:
     DinoBattleModelTurnEndRequest() : MMessage(0x10015) {}
+    DinoBattleModelTurnEndRequest(u32 a, u32 b, u32 c) : MMessage(0x10015), mUnk0C(a), mUnk10(b), mUnk14(c) {}
     virtual u32 GetSize() { return 16; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -466,6 +494,11 @@ public:
 class DinoBattleViewUiChangeMenuRequest : public MMessage {
 public:
     DinoBattleViewUiChangeMenuRequest() : MMessage(0x1001B) {}
+    DinoBattleViewUiChangeMenuRequest(u32 reply, u32 side, u32 unk14, const u32 *ids, u32 count)
+        : MMessage(0x1001B), mUnk0C(reply), mUnk10(side), mUnk14(unk14) {
+        MI_CpuCopy8(ids, mUnk18, sizeof(mUnk18));
+        mUnk24 = count;
+    }
     virtual u32 GetSize() { return 32; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -518,6 +551,7 @@ public:
 class DinoBattleViewUiCreatureInfoMenuRequest : public MMessage {
 public:
     DinoBattleViewUiCreatureInfoMenuRequest() : MMessage(0x1001D) {}
+    DinoBattleViewUiCreatureInfoMenuRequest(u32 reply, u32 side) : MMessage(0x1001D), mUnk0C(reply), mUnk10(side) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -549,6 +583,8 @@ public:
 class DinoBattleModelGoEscapeAreaRequest : public MMessage {
 public:
     DinoBattleModelGoEscapeAreaRequest() : MMessage(0x1001F) {}
+    DinoBattleModelGoEscapeAreaRequest(u32 reply, u32 side, u32 unk14, u32 unk18)
+        : MMessage(0x1001F), mUnk0C(reply), mUnk10(side), mUnk14(unk14), mUnk18(unk18) {}
     virtual u32 GetSize() { return 20; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -618,6 +654,7 @@ public:
 class DinoBattleViewCreatureMoveResult : public MMessage {
 public:
     DinoBattleViewCreatureMoveResult() : MMessage(0x10022) {}
+    DinoBattleViewCreatureMoveResult(u32 arg) : MMessage(0x10022), mUnk0C(arg) {}
     virtual u32 GetSize() { return 8; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -634,6 +671,13 @@ public:
 class DinoBattleViewUiAttackerMenuRequest : public MMessage {
 public:
     DinoBattleViewUiAttackerMenuRequest() : MMessage(0x10017) {}
+    DinoBattleViewUiAttackerMenuRequest(u32 reply, u32 side, const u32 *ids, u32 count, u32 unk24, u32 unk28)
+        : MMessage(0x10017), mUnk0C(reply), mUnk10(side) {
+        MI_CpuCopy8(ids, mUnk14, sizeof(mUnk14));
+        mUnk20 = count;
+        mUnk24 = unk24;
+        mUnk28 = unk28;
+    }
     virtual u32 GetSize() { return 36; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -685,6 +729,12 @@ public:
 class DinoBattleViewUiDefenderMenuRequest : public MMessage {
 public:
     DinoBattleViewUiDefenderMenuRequest() : MMessage(0x10019) {}
+    DinoBattleViewUiDefenderMenuRequest(u32 reply, u32 side, const u32 *ids, u32 count, u8 unk24)
+        : MMessage(0x10019), mUnk0C(reply), mUnk10(side) {
+        MI_CpuCopy8(ids, mUnk14, sizeof(mUnk14));
+        mUnk20 = count;
+        mUnk24 = unk24;
+    }
     virtual u32 GetSize() { return 32; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -737,6 +787,15 @@ public:
 class DinoBattleViewUiAbilityMenuRequest : public MMessage {
 public:
     DinoBattleViewUiAbilityMenuRequest() : MMessage(0x10023) {}
+    // (Takes the creature's 0x18-byte stats, DinoBattleCreatureStats.)
+    template <class S>
+    DinoBattleViewUiAbilityMenuRequest(u32 reply, u32 side, u32 creature, u32 unk18, u32 unk1C, S stats, u8 unk38,
+                                       u32 unk3C)
+        : MMessage(0x10023), mUnk0C(reply), mUnk10(side), mUnk14(creature), mUnk18(unk18), mUnk1C(unk1C) {
+        *(S *)mUnk20 = stats;
+        mUnk38 = unk38;
+        mUnk3C = unk3C;
+    }
     virtual u32 GetSize() { return 56; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -802,6 +861,8 @@ public:
 class DinoBattleModelCreatureAbilityRequest : public MMessage {
 public:
     DinoBattleModelCreatureAbilityRequest() : MMessage(0x10025) {}
+    DinoBattleModelCreatureAbilityRequest(u32 reply, u32 side, u32 unk14, u32 unk18, u32 unk1C, u32 unk20)
+        : MMessage(0x10025), mUnk0C(reply), mUnk10(side), mUnk14(unk14), mUnk18(unk18), mUnk1C(unk1C), mUnk20(unk20) {}
     virtual u32 GetSize() { return 28; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -858,6 +919,7 @@ public:
 class DinoBattleViewCreatureCpuArrowUpdateSignal : public MMessage {
 public:
     DinoBattleViewCreatureCpuArrowUpdateSignal() : MMessage(0x10028) {}
+    DinoBattleViewCreatureCpuArrowUpdateSignal(u32 a, u32 b) : MMessage(0x10028), mUnk0C(a), mUnk10(b) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -964,6 +1026,9 @@ public:
 class DinoBattleViewCreatureAbilityResult : public MMessage {
 public:
     DinoBattleViewCreatureAbilityResult() : MMessage(0x1002A) {}
+    DinoBattleViewCreatureAbilityResult(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u8 h, u8 i, u32 j)
+        : MMessage(0x1002A), mUnk0C(a), mUnk10(b), mUnk14(c), mUnk18(d), mUnk1C(e), mUnk20(f), mUnk24(g), mUnk28(h),
+          mUnk29(i), mUnk2C(j) {}
     virtual u32 GetSize() { return 40; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -1008,6 +1073,14 @@ public:
 class DinoBattleView3DTeamAttackRequest : public MMessage {
 public:
     DinoBattleView3DTeamAttackRequest() : MMessage(0x1002D) {}
+    DinoBattleView3DTeamAttackRequest(u32 a, u32 side, u32 id, u32 index, u32 count, const void *targets,
+                                      const void *kinds, const void *damages, const void *downs)
+        : MMessage(0x1002D), mUnk0C(a), mUnk10(side), mUnk14(id), mUnk18(index), mUnk1C(count) {
+        MI_CpuCopy8(targets, mUnk20, sizeof(mUnk20));
+        MI_CpuCopy8(kinds, mUnk2C, sizeof(mUnk2C));
+        MI_CpuCopy8(damages, mUnk38, sizeof(mUnk38));
+        MI_CpuCopy8(downs, mUnk44, sizeof(mUnk44));
+    }
     virtual u32 GetSize() { return 64; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -1038,10 +1111,10 @@ public:
     u32 mUnk14;
     u32 mUnk18;
     u32 mUnk1C;
-    u8 mUnk20[0xC];
-    u8 mUnk2C[0xC];
-    u8 mUnk38[0xC];
-    u8 mUnk44[0x3];
+    u32 mUnk20[3];      // the targets
+    u32 mUnk2C[3];      // the kind of each hit
+    u32 mUnk38[3];      // the damage of each
+    u8 mUnk44[0x3];     // whether each goes down
     u8 mPad47[0x1];
 };
 
@@ -1130,6 +1203,20 @@ public:
 class DinoBattleViewCreatureAbility3DRequest : public MMessage {
 public:
     DinoBattleViewCreatureAbility3DRequest() : MMessage(0x1002B) {}
+    DinoBattleViewCreatureAbility3DRequest(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u8 g, u32 h, const int *damage, u8 i,
+                                           u32 j, u32 k, u8 l, u8 m, u8 n, u32 o, u32 p, u32 q)
+        : MMessage(0x1002B), mUnk0C(a), mUnk10(b), mUnk14(c), mUnk18(d), mUnk1C(e), mUnk20(f), mUnk24(g), mUnk28(h) {
+        MI_CpuCopy8(damage, mUnk2C, sizeof(mUnk2C));
+        mUnk38 = i;
+        mUnk3C = j;
+        mUnk40 = k;
+        mUnk44 = l;
+        mUnk45 = m;
+        mUnk46 = n;
+        mUnk48 = o;
+        mUnk4C = p;
+        mUnk50 = q;
+    }
     virtual u32 GetSize() { return 72; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -1182,7 +1269,7 @@ public:
     u8 mUnk24;
     u8 mPad25[0x3];
     u32 mUnk28;
-    u8 mUnk2C[0xC];
+    int mUnk2C[3];      // the damage of each hit
     u8 mUnk38;
     u8 mPad39[0x3];
     u32 mUnk3C;
@@ -1225,6 +1312,7 @@ public:
 class DinoBattleModelCreatureEndRequest : public MMessage {
 public:
     DinoBattleModelCreatureEndRequest() : MMessage(0x10031) {}
+    DinoBattleModelCreatureEndRequest(u32 a, u32 b, u32 c) : MMessage(0x10031), mUnk0C(a), mUnk10(b), mUnk14(c) {}
     virtual u32 GetSize() { return 16; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -1326,6 +1414,7 @@ public:
 class DinoBattleViewEffectGameEndRequest : public MMessage {
 public:
     DinoBattleViewEffectGameEndRequest() : MMessage(0x10036) {}
+    DinoBattleViewEffectGameEndRequest(u32 a, u32 b) : MMessage(0x10036), mUnk0C(a), mUnk10(b) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -1396,6 +1485,7 @@ public:
 class DinoBattleModelCreatureTurnBeginRequest : public MMessage {
 public:
     DinoBattleModelCreatureTurnBeginRequest() : MMessage(0x1003A) {}
+    DinoBattleModelCreatureTurnBeginRequest(u32 a, u32 b) : MMessage(0x1003A), mUnk0C(a), mUnk10(b) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -1469,6 +1559,7 @@ public:
 class DinoBattleModelCreatureSpecialLifeRecoveryRequest : public MMessage {
 public:
     DinoBattleModelCreatureSpecialLifeRecoveryRequest() : MMessage(0x1003E) {}
+    DinoBattleModelCreatureSpecialLifeRecoveryRequest(u32 a, u32 b) : MMessage(0x1003E), mUnk0C(a), mUnk10(b) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -1537,6 +1628,7 @@ public:
 class DinoBattleViewEvolutionCreatureRequest : public MMessage {
 public:
     DinoBattleViewEvolutionCreatureRequest() : MMessage(0x10042) {}
+    DinoBattleViewEvolutionCreatureRequest(u32 a, u32 b, u32 c) : MMessage(0x10042), mUnk0C(a), mUnk10(b), mUnk14(c) {}
     virtual u32 GetSize() { return 16; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -1766,6 +1858,7 @@ public:
 class DinoBattleModelPlayerConfusionExecRequest : public MMessage {
 public:
     DinoBattleModelPlayerConfusionExecRequest() : MMessage(0x1004D) {}
+    DinoBattleModelPlayerConfusionExecRequest(u32 a, u32 b) : MMessage(0x1004D), mUnk0C(a), mUnk10(b) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -1797,6 +1890,8 @@ public:
 class DinoBattleModelCreatureSupportEffectRequest : public MMessage {
 public:
     DinoBattleModelCreatureSupportEffectRequest() : MMessage(0x1004F) {}
+    DinoBattleModelCreatureSupportEffectRequest(MMessageObserver *reply, u32 unk10, u32 unk14)
+        : MMessage(0x1004F), mUnk0C((u32)reply), mUnk10(unk10), mUnk14(unk14) {}
     virtual u32 GetSize() { return 16; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -1946,6 +2041,7 @@ public:
 class DinoBattleViewCreaturePlayMotionRequest : public MMessage {
 public:
     DinoBattleViewCreaturePlayMotionRequest() : MMessage(0x10057) {}
+    DinoBattleViewCreaturePlayMotionRequest(u32 a, u32 b, u32 c) : MMessage(0x10057), mUnk0C(a), mUnk10(b), mUnk14(c) {}
     virtual u32 GetSize() { return 16; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -1976,6 +2072,9 @@ public:
     }
 
 };
+
+// The end of the bottom screen a free-coordinates effect plays at.
+enum DinoBattleFreeCoordSide { DINO_FREE_COORD_LEFT, DINO_FREE_COORD_RIGHT };
 
 class DinoBattleViewFreeCoordEffectRequest : public MMessage {
 public:
@@ -2015,6 +2114,8 @@ public:
 class DinoBattleModelCreatureReleaseStatusEffectRequest : public MMessage {
 public:
     DinoBattleModelCreatureReleaseStatusEffectRequest() : MMessage(0x1005B) {}
+    DinoBattleModelCreatureReleaseStatusEffectRequest(MMessageObserver *reply, u32 mask)
+        : MMessage(0x1005B), mUnk0C((u32)reply), mUnk10(mask) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2046,6 +2147,7 @@ public:
 class DinoBattleViewCreatureTurnBeginSignal : public MMessage {
 public:
     DinoBattleViewCreatureTurnBeginSignal() : MMessage(0x1005D) {}
+    DinoBattleViewCreatureTurnBeginSignal(u32 a, u8 b) : MMessage(0x1005D), mUnk0C(a), mUnk10(b) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2066,6 +2168,7 @@ public:
 class DinoBattleViewCreatureTurnEndSignal : public MMessage {
 public:
     DinoBattleViewCreatureTurnEndSignal() : MMessage(0x1005E) {}
+    DinoBattleViewCreatureTurnEndSignal(u32 a) : MMessage(0x1005E), mUnk0C(a) {}
     virtual u32 GetSize() { return 8; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2138,6 +2241,8 @@ public:
 class DinoBattleViewWaitUpdateSupportEffectAnimeRequest : public MMessage {
 public:
     DinoBattleViewWaitUpdateSupportEffectAnimeRequest() : MMessage(0x10061) {}
+    DinoBattleViewWaitUpdateSupportEffectAnimeRequest(MMessageObserver *reply)
+        : MMessage(0x10061), mUnk0C((u32)reply) {}
     virtual u32 GetSize() { return 8; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2198,6 +2303,7 @@ public:
 class DinoBattleViewFocusLCDFrameRequest : public MMessage {
 public:
     DinoBattleViewFocusLCDFrameRequest() : MMessage(0x10065) {}
+    DinoBattleViewFocusLCDFrameRequest(u32 a, u8 b) : MMessage(0x10065), mUnk0C(a), mUnk10(b) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2389,6 +2495,8 @@ public:
 class DinoBattleViewShowAttackNameBarRequest : public MMessage {
 public:
     DinoBattleViewShowAttackNameBarRequest() : MMessage(0x1006F) {}
+    DinoBattleViewShowAttackNameBarRequest(u32 a, u32 attack, u8 c, u8 d)
+        : MMessage(0x1006F), mUnk0C(a), mUnk10(attack), mUnk14(c), mUnk15(d) {}
     virtual u32 GetSize() { return 16; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2414,6 +2522,7 @@ public:
 class DinoBattleViewMoveAttackNameBarRequest : public MMessage {
 public:
     DinoBattleViewMoveAttackNameBarRequest() : MMessage(0x10070) {}
+    DinoBattleViewMoveAttackNameBarRequest(u32 a) : MMessage(0x10070), mUnk0C(a) {}
     virtual u32 GetSize() { return 8; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2455,6 +2564,8 @@ public:
 class DinoBattleView3DSupportEffectRequest : public MMessage {
 public:
     DinoBattleView3DSupportEffectRequest() : MMessage(0x10073) {}
+    DinoBattleView3DSupportEffectRequest(u32 unk10, u32 unk14, u8 unk18)
+        : MMessage(0x10073), mUnk0C(0), mUnk10(unk10), mUnk14(unk14), mUnk18(unk18) {}
     virtual u32 GetSize() { return 20; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2562,6 +2673,7 @@ public:
 class DinoBattleView3DPreTurnEndRequest : public MMessage {
 public:
     DinoBattleView3DPreTurnEndRequest() : MMessage(0x10079) {}
+    DinoBattleView3DPreTurnEndRequest(u32 a, u32 b) : MMessage(0x10079), mUnk0C(a), mUnk10(b) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2593,6 +2705,7 @@ public:
 class DinoBattleView3DTurnEndRequest : public MMessage {
 public:
     DinoBattleView3DTurnEndRequest() : MMessage(0x1007B) {}
+    DinoBattleView3DTurnEndRequest(u32 a, u32 b) : MMessage(0x1007B), mUnk0C(a), mUnk10(b) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2710,6 +2823,7 @@ public:
 class DinoBattleViewPopNumberRedIfZeroSignal : public MMessage {
 public:
     DinoBattleViewPopNumberRedIfZeroSignal() : MMessage(0x10082) {}
+    DinoBattleViewPopNumberRedIfZeroSignal(u8 a) : MMessage(0x10082), mUnk0C(a) {}
     virtual u32 GetSize() { return 8; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2753,6 +2867,7 @@ public:
 class DinoBattleViewTutorialWindowRequest : public MMessage {
 public:
     DinoBattleViewTutorialWindowRequest() : MMessage(0x10085) {}
+    DinoBattleViewTutorialWindowRequest(u32 unk10) : MMessage(0x10085), mUnk0C(0), mUnk10(unk10) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2784,6 +2899,11 @@ public:
 class DinoBattleViewTutorialSetArroeRequest : public MMessage {
 public:
     DinoBattleViewTutorialSetArroeRequest() : MMessage(0x10087) {}
+    // (unk14 before unk10: the game evaluates unk10 first.)
+    DinoBattleViewTutorialSetArroeRequest(u32 unk14, u32 unk10, MPoint pos)
+        : MMessage(0x10087), mUnk0C(0), mUnk10(unk10), mUnk14(unk14) {
+        *(MPoint *)mUnk18 = pos;
+    }
     virtual u32 GetSize() { return 24; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2821,6 +2941,10 @@ public:
 class DinoBattleViewTutorialSetRectRequest : public MMessage {
 public:
     DinoBattleViewTutorialSetRectRequest() : MMessage(0x10089) {}
+    DinoBattleViewTutorialSetRectRequest(MPoint a, MPoint b) : MMessage(0x10089), mUnk0C(0) {
+        *(MPoint *)mUnk10 = a;
+        *(MPoint *)mUnk18 = b;
+    }
     virtual u32 GetSize() { return 24; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2855,6 +2979,7 @@ public:
 class DinoBattleView3DGameSetRequest : public MMessage {
 public:
     DinoBattleView3DGameSetRequest() : MMessage(0x1008B) {}
+    DinoBattleView3DGameSetRequest(u32 a, u32 b) : MMessage(0x1008B), mUnk0C(a), mUnk10(b) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2905,6 +3030,9 @@ public:
 class DinoBattleViewDecideFirstAttackTeamRequest : public MMessage {
 public:
     DinoBattleViewDecideFirstAttackTeamRequest() : MMessage(0x1008E) {}
+    DinoBattleViewDecideFirstAttackTeamRequest(u32 a, u32 b, const void *points) : MMessage(0x1008E), mUnk0C(a), mUnk10(b) {
+        MI_CpuCopy8(points, mUnk14, sizeof(mUnk14));
+    }
     virtual u32 GetSize() { return 20; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2939,6 +3067,7 @@ public:
 class DinoBattleView3DRevolutionSetRequest : public MMessage {
 public:
     DinoBattleView3DRevolutionSetRequest() : MMessage(0x10090) {}
+    DinoBattleView3DRevolutionSetRequest(u32 a, u32 b, u32 c) : MMessage(0x10090), mUnk0C(a), mUnk10(b), mUnk14(c) {}
     virtual u32 GetSize() { return 16; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);
@@ -2973,6 +3102,7 @@ public:
 class DinoBattleViewPlayerWaitKPCountStopRequest : public MMessage {
 public:
     DinoBattleViewPlayerWaitKPCountStopRequest() : MMessage(0x10092) {}
+    DinoBattleViewPlayerWaitKPCountStopRequest(u32 a, u32 b) : MMessage(0x10092), mUnk0C(a), mUnk10(b) {}
     virtual u32 GetSize() { return 12; }
     virtual void Write(void *buf) {
         MI_CpuCopy8(&mId, buf, 4);

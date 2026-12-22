@@ -65,7 +65,6 @@ DinoBattleViewAbilityIcon::~DinoBattleViewAbilityIcon() {
 void DinoBattleViewUiRootSelectItem::OnDecide() {
 }
 
-// NONMATCHING: the frame copy loads the offset's y before x (register order only).
 MRect DinoBattleViewCreatureAttackIcon::GetFrame() {
     CreatureMotion *motion = (CreatureMotion *) mCreature->mMotion;
     MSmartOam *oam = motion->mOam;
@@ -104,7 +103,7 @@ void DinoBattleViewGivingUpMenu::StateDone() {
     if (mGaveUp) {
         *mResult = TRUE;
         MTask *exit = MTaskExitTransfer::Create(this);
-        MTask *post = mView->CreatePostTask(new DinoBattleViewUiRootMenuResult(5, 0, 0));
+        MTask *post = mView->CreatePostTask(new DinoBattleViewUiRootMenuResult(0, 0, 5));
         MSerialTaskSet *serial = &mSerial;
         serial->AddTail(post);
         serial->AddTail(exit);
@@ -136,9 +135,9 @@ extern "C" MTask *func_ov000_0218ec8c(u32 arg0, int arg1, BOOL *proceed);
 extern "C" const u32 data_0208a3a0, data_0208a3a4, data_0208a444;
 
 // NONMATCHING: 99.9%, the game tests the flag with the branch the other way round (beq to the 1).
-DinoBattleViewTurnEndDialog::DinoBattleViewTurnEndDialog(u32 view, MMessageObserver *target, BOOL focusNo)
+DinoBattleViewTurnEndDialog::DinoBattleViewTurnEndDialog(u32 view, MMessageObserver *target, BOOL focusYes)
     : DinoCommonYesNoMenu(std::string(gDinoResource->GetText(data_0208a444)), NULL, data_0208a3a4, data_0208a3a0,
-                          !focusNo),
+                          focusYes ? DINO_YES_NO_ITEM_YES : DINO_YES_NO_ITEM_NO),
       mTarget(target), mUnkE0(view) {
 }
 
@@ -150,11 +149,14 @@ void DinoBattleViewTurnEndDialog::OnStart() {
     }
 }
 
+// (Called, not inlined, by the root menu's OnDecide.)
+#pragma auto_inline off
 AnyInputTimerWait::AnyInputTimerWait(int frames) : MProcess(NULL), mTimer(frames) {
     MSingleInputHub *hub = new MSingleInputHub(1);
     mParallel.AddTail(hub);
     mInput = hub->GetInput(0);
 }
+#pragma auto_inline on
 
 void AnyInputTimerWait::Idle() {
     if (mInput->GetPressed() & 0x1003) {
@@ -241,7 +243,8 @@ void DinoBattleViewUiRootSelect::OnFocus(MMenuItem *item) {
 
 // The TU's pooled pointer-to-member constants (see menu.cpp).
 extern "C" struct {
-    u8 unk00[0x8];
+    u32 unk00;
+    const char *disableHelpMotion;  // 0x04
     const char *rootItemMotion;     // 0x08
     void (DinoBattleViewGivingUpMenu::*StateDone_0C)();
     void (DinoBattleViewUiRootSelect::*StateIdle_14)();
@@ -309,7 +312,8 @@ void DinoBattleDebugLog::Clear() {
 extern "C" const u32 data_0208a39c, data_0208a3a0;
 
 DinoBattleViewGivingUpDialog::DinoBattleViewGivingUpDialog(const char *text, u8 *givingUp)
-    : DinoCommonYesNoMenu(std::string(text), NULL, data_0208a39c, data_0208a3a0, 1), mGivingUp(givingUp) {
+    : DinoCommonYesNoMenu(std::string(text), NULL, data_0208a39c, data_0208a3a0, DINO_YES_NO_ITEM_NO),
+      mGivingUp(givingUp) {
 }
 
 inline DinoBattleViewUiRootSelectItem::DinoBattleViewUiRootSelectItem(DinoBattleViewUiRootSelect *menu, int index,
@@ -355,9 +359,13 @@ extern "C" const DinoU32x4 data_ov000_02190068;         // the help directions
 extern "C" const u32 data_ov000_02190078[17][4][2];     // the help slots each slot leads to, by direction
 extern "C" const u32 data_0208a398, data_0208a374, data_0208a388;
 
+// (A non-member inline: the loop-hoisted temp then takes the lowest spill slot, as in the game.)
+static inline MTaskSet *DinoRootParallel(DinoBattleViewUiRootSelect *menu) {
+    return &menu->mParallel;
+}
+
 // Makes the attack icons, the help areas and the four commands, and links them.
-// NONMATCHING: stack slots. The game gives the help loop's &mParallel the lowest spill slot (0x34), and keeps the
-// guard's first text id in r1 for the loop's own check; ours spills it above the loop counters, shifting the rest.
+// (&mParallel goes through a non-member inline so its hoisted temp takes the game's spill slot.)
 void DinoBattleViewUiRootSelect::OnStart() {
     mOam = new MSmartOam(4, 0, 1);
     for (u32 i = 0; i < 3; i++) {
@@ -375,13 +383,14 @@ void DinoBattleViewUiRootSelect::OnStart() {
     DinoBattleHelpBase *help = new DinoBattleHelpBase(gLcd->GetTopDisplay(), MRect(4, 4, 0xFC, 0xBC), data_0208a398);
     mParallel.AddTail(help);
     helps[0] = help;
-    if (data_ov000_021958dc.helps[0].textId != 0) {
-        MParallelTaskSet *parallel = &mParallel;
-        for (DinoBattleRootHelpDef *def = data_ov000_021958dc.helps; def->textId != 0; def++) {
-            help = new DinoBattleHelpBase(gLcd->GetBottomDisplay(), def->rect, def->textId);
-            parallel->AddTail(help);
-            helps[def->slot] = help;
-        }
+    // (Index form, so the guard reads the table directly and the pointer is set up after it; the no-op cast makes the
+    // loop's test share the pointer's induction variable instead of getting its own.)
+    for (int k = 0; ((DinoBattleRootHelpDef *)&data_ov000_021958dc.helps[k])->textId != 0; k++) {
+        DinoBattleRootHelpDef *def = &data_ov000_021958dc.helps[k];
+        help = new DinoBattleHelpBase(gLcd->GetBottomDisplay(), def->rect, def->textId);
+        MTaskSet *parallel = DinoRootParallel(this);
+        parallel->AddTail(help);
+        helps[def->slot] = help;
     }
 
     for (u32 i = 0; i < 2; i++) {
@@ -462,6 +471,107 @@ void DinoBattleViewUiRootSelect::OnStart() {
             serial->AddTail(task);
             serial->AddTail(enable);
         }
+    }
+}
+
+extern "C" const int data_0208a140;    // frames the disabled-attack help stays up
+
+static inline void DinoAddTail5(MTaskSet *set, MTask *a, MTask *b, MTask *c, MTask *d, MTask *e) {
+    MTaskSet *self = set;
+    self->AddTail(a);
+    self->AddTail(b);
+    self->AddTail(c);
+    self->AddTail(d);
+    self->AddTail(e);
+}
+
+// A creature's attack icon decides the attack item for that creature. Past the tutorial's hook, a disabled attack
+// shows the help for a while; anything else plays the items' decide animes and posts the choice.
+void DinoBattleViewUiRootSelect::OnDecide(MMenuItem *item) {
+    DinoBattleViewCreature *creature = NULL;
+    for (u32 i = 0; i < 3; i++) {
+        if (item == mIcons[i]) {
+            creature = mView->GetUnkE4(mUnkC0)->FindCreatureByB4(i);
+            mUnkD0 = creature->GetUnkAC();
+            item = mItems[3];
+            break;
+        }
+    }
+    DinoBattleViewUiRootSelectItem *selected = (DinoBattleViewUiRootSelectItem *)item;
+    int index = selected->mIndex;
+    if (mUnkC4 & (1 << index)) {
+        return;
+    }
+    int event;
+    switch (index) {
+    case 0:
+        event = 6;
+        break;
+    case 2:
+        event = 5;
+        break;
+    case 3:
+        event = 4;
+        break;
+    case 1:
+    default:
+        event = 3;
+        break;
+    }
+    BOOL proceed = TRUE;
+    MTask *task = func_ov000_0218ec8c(mView->GetUnk12C(), event, &proceed);
+    if (task != NULL) {
+        mSerial.AddTail(task);
+    }
+    if (!proceed) {
+        return;
+    }
+    u32 usable = mUnkCC;
+    if (creature != NULL) {
+        usable &= 1 << creature->GetUnkB4();
+    }
+    if (selected->mIndex == 3 && usable == 0) {
+        DinoSoundPlaySe(0x62, 0);
+        MParallelTaskSet *set = new MParallelTaskSet(TRUE);
+        MSmartOam *oam = new MSmartOam(4, 0, 1);
+        MotionDisableHelp *help = new MotionDisableHelp(data_ov000_0219569c.disableHelpMotion, oam, 0, 1);
+        help->SetPosition(MPoint(128, 96));
+        help->Show();
+        help->SetPriority(0);
+        set->AddTail(help);
+        set->AddTail(oam);
+        mParallel.AddTail(set);
+        DinoAddTail5(&mSerial, help->CreatePlayTransfer(1, 0), new AnyInputTimerWait(data_0208a140),
+                     help->CreatePlayTransfer(2, 0), help->CreateWaitStopTask(), MTaskExitTransfer::Create(set));
+        return;
+    }
+    for (int i = 0; i < mUnk100.size(); i++) {
+        DinoBattleViewUiRootSelectItem *other = (DinoBattleViewUiRootSelectItem *)mUnk100[i];
+        if (other == selected) {
+            other->mMotion->Play(other->mUnkAC, 0);
+        } else {
+            other->mMotion->Play(other->mUnkB0, 0);
+        }
+    }
+    MMessage *result = NULL;
+    DinoBattleViewCreature *first = mView->GetUnkE4(mUnkC0)->FindCreatureByB4(0);
+    if (first != NULL) {
+        first->GetUnkAC();
+    }
+    switch (selected->mIndex) {
+    case 0:
+    case 1:
+    case 2:
+    case 3:
+        DinoSoundPlaySe(0x61, 0);
+        result = new DinoBattleViewUiRootMenuResult(mUnkC4, mUnkD0, selected->mIndex);
+        break;
+    }
+    if (result != NULL) {
+        DinoHelpBase::Disable();
+        MTask *exit = MTaskExitTransfer::Create(this);
+        MTask *post = mObserver->CreatePostTask(result);
+        mSerial.AddTail(selected->mMotion->CreateWaitStopTask(), post, exit);
     }
 }
 

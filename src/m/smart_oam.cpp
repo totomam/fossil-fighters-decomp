@@ -1,4 +1,4 @@
-// MSmartOam and its blocks, transfers and animation. MSmartOam::Execute (in ITCM) isn't decompiled yet.
+// MSmartOam and its blocks, transfers and animation.
 
 #include "m/smart_oam.h"
 #include "m/display.h"
@@ -258,3 +258,78 @@ void MSmartOamShowTransfer::Transfer() {
 void MSmartOamOffsetTransfer::Transfer() {
     mOam->SetOffset(mOffset);
 }
+
+// Places the entries into the real OAM block every frame: sorted first if asked (by anchor, depth and/or link),
+// offset, clipped to the screen; the block's remaining entries are hidden.
+// The locals are declared in register order (left, used, dst, top, right, bottom, i) and assigned in load order.
+#pragma section ITCM begin
+#pragma thumb off
+void MSmartOam::Execute() {
+    MScopedLock lock(&mHeap->mMutex, TRUE);
+    if (mHidden) {
+        mOamBlock->Hide();
+        return;
+    }
+    if (mUnk1C != 0) {
+        int mask = 0;
+        if (mUnk1C & 1) {
+            mask |= 0xc0000000;
+        }
+        if (mUnk1C & 2) {
+            mask |= 0x3fffc000;
+        }
+        if (mUnk1C & 4) {
+            mask |= 0x3ff;
+        }
+        for (u32 i = 2; i <= mCount; i++) {
+            u32 j = i;
+            int index = mOrder[i];
+            u32 key = mEntries[index].links & mask;
+            while ((mEntries[mOrder[j - 1]].links & mask) > key) {
+                mOrder[j] = mOrder[j - 1];
+                j--;
+            }
+            mOrder[j] = index;
+        }
+    }
+    int left = mUnk3C;
+    u32 used;
+    MOamCell *dst;
+    int top;
+    int right;
+    int bottom;
+    u32 i;
+    top = mUnk40;
+    right = mClipWidth;
+    bottom = mClipHeight;
+    dst = mOamBlock->GetEntries();
+    i = 1;
+    used = 0;
+    for (; i <= mCount && used < mOamCount; i++) {
+        MSmartOamCell *cell = &mEntries[mOrder[i]];
+        if (cell->objMode == 2) {
+            continue;
+        }
+        int ax = cell->posX - cell->unk08;
+        int ay = cell->posY - cell->unk0C;
+        MPoint pos;
+        pos.y = ay - mOffset.y;
+        pos.x = ax - mOffset.x;
+        int w = cell->width;
+        int h = cell->height;
+        if (pos.x + w < left || pos.x >= right || pos.y + h < top || pos.y >= bottom) {
+            continue;
+        }
+        dst->attr01 = cell->attr01;
+        dst->attr2 = cell->attr2;
+        dst->SetCoord(pos);
+        dst++;
+        used++;
+    }
+    for (; used < mOamCount; used++) {
+        dst->objMode = 2;
+        dst++;
+    }
+}
+#pragma thumb reset
+#pragma section ITCM end

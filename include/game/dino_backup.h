@@ -31,6 +31,9 @@ struct DinoPlayerUnk58 {
 };
 
 struct DinoPlayerData {
+    // (Read through this where the game reloads the word for the next field.)
+    u32 GetHoriderLevel() const { return horiderLevel; }
+
     u16 name[9];                // 0x00
     // 0x14
     u32 unk14_0 : 6;            // system var 4
@@ -147,7 +150,10 @@ struct DinoBackupEntry {
 #endif
     u32 unk0;               // 0x00
     u32 unk4;               // 0x04
-    u32 unk8;               // 0x08
+    // 0x08
+    u32 map : 20;           // where it was found: the map
+    u32 spot : 8;           // and its dig spot
+    u32 unk8_28 : 4;
     // 0x0C
     u32 id : 10;
     u32 type : 2;
@@ -170,6 +176,15 @@ struct DinoKasekiRockState {
 };
 
 struct DinoCharaWatch {
+    DinoCharaWatch() {}
+    DinoCharaWatch(u32 a, u32 b, u32 c, u32 d, u32 e) {
+        w[0] = a;
+        w[1] = b;
+        w[2] = c;
+        w[3] = d;
+        w[4] = e;
+    }
+
     u32 w[5];
 };
 
@@ -216,7 +231,8 @@ struct DinoTeam {
 struct DinoCreaturePart {
     u32 level : 12;
     u32 unk12 : 7;
-    u32 rest : 13;
+    u32 unk19 : 1;
+    u32 rest : 12;
 };
 
 struct DinoCreatureState {
@@ -291,7 +307,7 @@ public:
     void SetUnk180(s32 value);
     s32 GetUnk180();
     void ApplyVolume();
-    void Reset(BOOL applyVolume);
+    void Reset(bool applyVolume);
     void WriteHeader();
     void WriteSlotRaw();
     void Save();

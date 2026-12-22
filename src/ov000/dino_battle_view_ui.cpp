@@ -1,3 +1,4 @@
+#pragma ipa file
 // DinoBattleViewUi.
 
 // The game built this file without common-subexpression elimination (loops reload their bounds).
@@ -103,15 +104,11 @@ void DinoBattleViewCancelMenuItem::OnDecide() {
 }
 
 // The view's frame, moved; off the screen while it's hidden.
-// NONMATCHING: the game offsets the frame in the return slot (and needs no copy of the offset).
 MRect DinoBattleViewInfoLRItem::GetFrame() {
     if (mView->IsHidden()) {
         return MRect(0x140, 0x140, 0x140, 0x140);
     }
-    MPoint offset = mOffset;
-    MRect frame = mView->GetFrame();
-    frame.Offset(offset);
-    return frame;
+    return mView->GetFrame().Moved(mOffset);
 }
 
 void DinoBattleViewInfoLRItem::OnDecide() {
@@ -676,13 +673,21 @@ MPoint DinoBattleViewUiRootMenuItem::GetCursorPos() {
     return mPos;
 }
 
-// NONMATCHING: the game loads the frame before the offset and adds in another order.
+// The frame moved by p, read through a pointer to it (the game keeps one to the returned temporary).
+static inline MRect MovedFrame(const MRect *self, MPoint p) {
+    int right = p.x + self->right;
+    int top = p.y + self->top;
+    int bottom = self->bottom + p.y;
+    return MRect(p.x + self->left, top, right, bottom);
+}
+
+// NONMATCHING: the game loads all four frame words before the offset's x, and allocates registers differently.
 MRect DinoBattleViewUiRootMenuItem::GetFrame() {
     DinoBattleViewCreature *creature = ((DinoBattleViewUiSelectAreaCommon *)mOwner)->GetItemCreature(this);
     if (creature != NULL) {
         MSmartOam *oam = creature->mMotion->mOam;
         MPoint offset(-oam->mOffset.x, -oam->mOffset.y);
-        return creature->mMotion->GetFrame() + offset;
+        return MovedFrame(&creature->mMotion->GetFrame(), offset);
     }
     return MRect(0, 0, 0, 0);
 }
@@ -745,11 +750,12 @@ void DinoBattleViewUiSelectAreaCommon::OnFocus(MMenuItem *item) {
 void DinoBattleViewUiSelectAreaCommon::OnFocusCreature(DinoBattleViewCreature *creature, MMenuItem *item) {
 }
 
-// NONMATCHING: the game keeps the side in a register and the slot on the stack (it inlines func_ov000_02177430).
+// (Declared slot first: the game keeps the side in a register and the slot on the stack.)
 DinoBattleViewCreature *DinoBattleViewUiSelectAreaCommon::GetItemCreature(MMenuItem *item) {
     u32 row = ((DinoBattleViewUiRootMenuItem *)item)->mIndex;
-    u32 side = data_ov000_0218fec4[row].unk0;
-    u32 slot = data_ov000_0218fec4[row].unk4;
+    u32 slot, side;
+    side = data_ov000_0218fec4[row].unk0;
+    slot = data_ov000_0218fec4[row].unk4;
     for (int i = 0; i < 2; i++) {
         DinoBattleViewPlayer *player = ((DinoBattleView *)mUnkEC)->GetUnkE4(i);
         for (int j = 0; j < player->GetCreatureCount(); j++) {
@@ -816,7 +822,6 @@ DinoBattleViewUiAttackerMenu::DinoBattleViewUiAttackerMenu(DinoBattleView *view,
     mSerial.AddTail(new MTimer(1));
 }
 
-// NONMATCHING: the game starts the second loop's offset from the flag's stack slot.
 DinoBattleViewUiDefenderMenu::DinoBattleViewUiDefenderMenu(DinoBattleView *view, int player, MMessageObserver *target,
                                                            const u32 *ids, int count)
     : DinoBattleViewUiSelectAreaCommon(view, player, target, 2, 1, 1) {
@@ -828,11 +833,11 @@ DinoBattleViewUiDefenderMenu::DinoBattleViewUiDefenderMenu(DinoBattleView *view,
     mSide = ((DinoBattleView *)mUnkEC)->FindCreatureByAC(mIds[0])->GetUnkB0();
     mSideC0 = mSide;
     mUnkBC = mSideC0;
-    BOOL back = FALSE;
+    bool back = false;
     int i;
     for (i = 0; i < count; i++) {
         if (((DinoBattleView *)mUnkEC)->FindCreatureByAC(mIds[i])->GetUnkB4() == 3) {
-            back = TRUE;
+            back = true;
             break;
         }
     }
@@ -867,7 +872,9 @@ void DinoBattleViewUiAttackerMenu::OnStart() {
 // The defender help's texts: with one of the player's own creatures among the defenders, or not.
 extern "C" const u32 data_0208a354, data_0208a358;
 
-// NONMATCHING: the end iterator and the locals get other stack slots.
+// (Compiled with common subexpressions on, unlike its neighbours.)
+// NONMATCHING: text and the map end iterator swap stack slots.
+#pragma opt_common_subs on
 void DinoBattleViewUiDefenderMenu::OnStart() {
     DinoBattleViewUiSelectAreaCommon::OnStart();
     u32 text = data_0208a358;
@@ -881,10 +888,12 @@ void DinoBattleViewUiDefenderMenu::OnStart() {
         }
     }
     mParallel.AddTail(new DinoBattleHelpBase(gLcd->GetBottomDisplay(), data_ov000_02193ca0[mSide], text));
-    for (std::map<u32, void *>::iterator it = mUnk130.begin(); it != mUnk130.end(); ++it) {
+    for (std::map<u32, void *>::iterator it = mUnk130.begin(), end = mUnk130.end(); it != end; ++it) {
         BOOL other = TRUE;
         for (int i = 0; i < mCount; i++) {
-            if (it->first == (u32)((DinoBattleView *)mUnkEC)->FindCreatureByAC(mIds[i])) {
+            DinoBattleViewCreature *c = ((DinoBattleView *)mUnkEC)->FindCreatureByAC(mIds[i]);
+            u32 key = it->first;
+            if (key == (u32)c) {
                 other = FALSE;
                 break;
             }
@@ -949,7 +958,11 @@ static inline MTask *Together(MTask *a, MTask *b) {
     return set;
 }
 
-// NONMATCHING: the other view and the other anime swap stack slots.
+// A side's slot view. (Through a non-member inline, the other side's view gets the game's lower stack slot.)
+static inline MView *DinoSlotView(u32 view, int side) {
+    return ((DinoBattleView *)view)->mUnkE0->mSlotViewsC0[side];
+}
+
 void DinoBattleViewUiDefenderMenu::ResetRows() {
     if (mUnkBC == mSideC0) {
         return;
@@ -960,20 +973,22 @@ void DinoBattleViewUiDefenderMenu::ResetRows() {
     int other = mUnkBC;
     MView *otherView;
     MView *sideView = ((DinoBattleView *)mUnkEC)->mUnkE0->mSlotViewsC0[side];
-    otherView = ((DinoBattleView *)mUnkEC)->mUnkE0->mSlotViewsC0[other];
+    otherView = DinoSlotView(mUnkEC, other);
     mUnkF8->AddTail(Together(sideView->CreateCoordAnime(sideView->GetPosition(), func_ov000_0215f22c(2, side), 8, -2),
                              otherView->CreateCoordAnime(otherView->GetPosition(), func_ov000_0215f22c(3, other), 8, -2)));
 }
 
-#pragma opt_common_subs off
 // Marks every creature that can be chosen, with a frame item over each.
-// NONMATCHING: the game hoists &mParallel into a second loop preheader, copies the offset argument before the
-// GetFrame call and keeps the frame in another temporary (stack slots differ).
+static inline MParallelTaskSet *DinoSelectAllParallel(DinoBattleViewUiSelectAllMenu *menu) {
+    return &menu->mParallel;
+}
+
 void DinoBattleViewUiSelectAllMenu::OnStart() {
     MSmartOam *oam = new MSmartOam(3, 0, 1);
     DinoSoundPlaySe(0x5F, 0);
     u32 text = data_0208a358;
     for (u32 i = 0; i < mCount; i++) {
+        MParallelTaskSet *parallel = DinoSelectAllParallel(this);
         DinoBattleViewCreature *creature = ((DinoBattleView *)mView)->FindCreatureByAC(mIds[i]);
         if (((DinoBattleView *)mView)->GetUnkE4(mPlayer)->GetUnkAC() == creature->GetUnkB0()) {
             text = data_0208a354;
@@ -983,15 +998,14 @@ void DinoBattleViewUiSelectAllMenu::OnStart() {
         }
         MSmartOam *creatureOam = creature->mMotion->mOam;
         MPoint offset(-creatureOam->mOffset.x, -creatureOam->mOffset.y);
-        MRect frame = creature->mMotion->GetFrame();
-        frame.Offset(offset);
+        MRect frame = creature->mMotion->GetFrame().Moved(offset);
         mMarks[i] = new MMotion(data_ov000_02193ae4.markPath, oam, 0, 1);
         mMarks[i]->SetPosition(frame.GetCenter());
         mMarks[i]->Play(1, 0);
         mMarks[i]->SetPriority(1);
         mMarks[i]->SetAnchor(0);
         mMarks[i]->Show();
-        mParallel.AddTail(mMarks[i]);
+        parallel->AddTail(mMarks[i]);
         AddItem(new DinoFrameItem(frame));
     }
     int side;
@@ -1010,8 +1024,6 @@ void DinoBattleViewUiSelectAllMenu::OnStart() {
         mSerial.AddTail(DinoHelpBase::CreateEnableTask(&help));
     }
 }
-
-#pragma opt_common_subs on
 // The cancel item backs out; a creature that can be swapped in is told to the target.
 void DinoBattleViewUiChangeMenu::OnDecide(MMenuItem *item) {
     if (HandlePageItem(item)) {
@@ -1183,7 +1195,6 @@ DinoBattleViewUiCreatureInfoMenu::DinoBattleViewUiCreatureInfoMenu(DinoBattleVie
 
 #pragma opt_common_subs on
 // The page items page the info (handled twice over, as the game does); the close item puts everything back.
-// NONMATCHING: the other view, the anime, the loop counter and the wait get other stack slots.
 void DinoBattleViewUiCreatureInfoMenu::OnDecide(MMenuItem *item) {
     if (HandlePageItem(item)) {
         return;
@@ -1222,18 +1233,17 @@ void DinoBattleViewUiCreatureInfoMenu::OnDecide(MMenuItem *item) {
         int side = mSideC0;
         other = 1 - side;
         MView *sideView = ((DinoBattleView *)mUnkEC)->mUnkE0->mSlotViewsC0[side];
-        MView *otherView = ((DinoBattleView *)mUnkEC)->mUnkE0->mSlotViewsC0[other];
+        MView *otherView = DinoSlotView(mUnkEC, other);
         mUnkF8->AddTail(Together(sideView->CreateCoordAnime(sideView->GetPosition(), func_ov000_0215f22c(2, side), 8, -2),
                                  otherView->CreateCoordAnime(otherView->GetPosition(), func_ov000_0215f22c(3, other), 8, -2)));
         int count = 0;
-        u32 i;
-        for (i = 0; i < 2; i++) {
+        for (u32 i = 0; i < 2; i++) {
             count += ((DinoBattleView *)mUnkEC)->GetUnkE4(i)->GetCreatureCount();
         }
         if (count != 0) {
             DinoSignalWait *wait = new DinoSignalWait(0x100A1, NULL, NULL, count);
             mSerial.AddTail(wait);
-            for (i = 0; i < 2; i++) {
+            for (u32 i = 0; i < 2; i++) {
                 DinoBattleViewPlayer *player = ((DinoBattleView *)mUnkEC)->GetUnkE4(i);
                 for (u32 j = 0; j < player->GetCreatureCount(); j++) {
                     player->GetCreature(j)->Post(new DinoBattleViewCreatureViewInfoMoveRequest(wait, FALSE));
@@ -1268,8 +1278,9 @@ static struct DinoBattleViewUiStaticInit {
         DINO_POOL_WORD(data_ov000_02193c64, 0x40) = 4;
         DINO_POOL_WORD(data_ov000_02193c64, 0x44) = 124;
         DINO_POOL_WORD(data_ov000_02193c64, 0x48) = 188;
-        DINO_POOL_WORD(data_ov000_02193cb0, 0x0) = 132;
-        DINO_POOL_WORD(data_ov000_02193cb0, 0x4) = 4;
+        volatile s32 *p = (volatile s32 *) &data_ov000_02193cb0;
+        p[0] = 132;
+        p[1] = 4;
         DINO_POOL_WORD(data_ov000_02193cb0, 0x8) = 252;
         DINO_POOL_WORD(data_ov000_02193cb0, 0xc) = 188;
         DINO_POOL_WORD(data_ov000_02193be4, 0x2c) = 65;

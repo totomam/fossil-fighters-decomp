@@ -26,27 +26,16 @@ DinAttackItemHelp::~DinAttackItemHelp() {
 }
 
 // The help sits on the item (two pixels higher for some).
-// NONMATCHING: 97%, the game copies the base rect through a pointer to it.
 MRect DinAttackItemHelp::GetRect() {
     MRect r;
     if (mItem != NULL) {
         MRect frame = mItem->GetFrame();
         if (mFlag) {
             int y = frame.top - 2;
-            r = DinoBattleHelpBase::GetRect();
-            r.left += frame.left;
-            r.top += y;
-            r.right += frame.left;
-            r.bottom += y;
-            return r;
+            return DinoBattleHelpBase::GetRect().Moved(frame.left, y);
         }
         int y = frame.top;
-        r = DinoBattleHelpBase::GetRect();
-        r.left += frame.left;
-        r.top += y;
-        r.right += frame.left;
-        r.bottom += y;
-        return r;
+        return DinoBattleHelpBase::GetRect().Moved(frame.left, y);
     }
     r = MRect(0, 0, 0, 0);
     return r;
@@ -92,10 +81,9 @@ void DinoBattleViewAbilityTextWindow::SetRect(MRect rect) {
     StartAnime(rect, rect, 0, 0);
 }
 
-// NONMATCHING: the game copies the four fields straight off the anime pointer (offsets 0x30-0x3c); ours forms &mValue
 MRect DinoBattleViewAbilityTextWindow::GetRect() {
     if (mTask != NULL) {
-        return mTask->mValue;
+        return mTask->GetValue();
     }
     return MRect(0, 0, 0, 0);
 }

@@ -1,7 +1,6 @@
 // DinoMain, DinoMainLoop.
 
-#pragma ipa file
-
+#include "game/dino_static_init.h"
 #include "game/dino_main.h"
 #include "game/dino_main_loop.h"
 #include "game/dino_multi_play_scanner.h"
@@ -775,3 +774,26 @@ void DinoMain::Idle() {
 
 DinoMain::~DinoMain() {
 }
+
+// The file's static initialization (see dino_static_init.h): five points of its own and the common layout header.
+// NONMATCHING (97%): the first point's y is stored later. The file is built without ipa: under `#pragma ipa file` the screen
+// and icon rects' dead temporaries took each other's stack slots.
+#pragma always_inline on
+
+static struct DinoMainStaticInit {
+    DinoMainStaticInit() {
+        DINO_POOL(MPoint, data_020bff70, 0x24) = MPoint(128, 176);
+        DINO_POOL(MPoint, data_020c00f0, 0x5c) = MPoint(8, 150);
+        DINO_POOL(MPoint, data_020c0070, 0x4c) = MPoint(64, 112);
+        DINO_POOL(MPoint, data_020bfff0, 0x1c) = MPoint(256, 192);
+        DINO_POOL(MRect, data_020bff70, 0x2b8) = DinoSizeRect(DINO_POOL(MPoint, data_020bfff0, 0x1c));
+        DINO_POOL(MPoint, data_020bfff0, 0x14) = MPoint(2, 2);
+        DINO_POOL(MPoint, data_020bff70, 0x34) = MPoint(36, 28);
+        DINO_POOL(MRect, data_020bff70, 0x2c8) = DinoSizeRect(DINO_POOL(MPoint, data_020bff70, 0x34));
+        DINO_POOL(MPoint, data_020bff70, 0x2d8) = MPoint(0, 24);
+        DINO_POOL(MPoint, data_020bff70, 0x2e0) = MPoint(256, 192);
+        DINO_POOL(MRect, data_020bff70, 0x2e8) = MRect(0, 0, 256, 24);
+        DINO_POOL(MPoint, data_020bfff0, 0x4c) = MPoint(240, 176);
+        DINO_POOL(MPoint, data_020bfff0, 0x44) = MPoint(16, 0);
+    }
+} sDinoMainStaticInit;

@@ -58,7 +58,7 @@ extern "C" struct {
     s32 unk10;
     const char *mFramePath; // 0x14
     MPoint unk18;   // the console's position: centered in 256x64 under unk40
-    u8 unk20[8];
+    void (DinoTalkWindow::*StateShow_20)();
     MPoint unk28;
     u8 unk30[8];
     MPoint mFlipOffset;     // 0x38: the name panel's, on the other side
@@ -176,9 +176,8 @@ void DinoTalkWindow::Skip() {
 }
 
 
-// Moves the name panel by shake (on the other side if flipped).
-static inline void DinoTalkShakePanel(DinoTalkWindowNamePanel *panel, MPoint shake) {
-    panel->mShake = shake;
+// Puts the name panel's views where it is (on the other side if flipped).
+static inline void DinoTalkMovePanel(DinoTalkWindowNamePanel *panel) {
     MPoint flip(0, 0);
     if (panel->mFlip) {
         flip = data_020b62f0.mFlipOffset;
@@ -187,7 +186,71 @@ static inline void DinoTalkShakePanel(DinoTalkWindowNamePanel *panel, MPoint sha
     panel->mName->SetPosition(panel->mPos + panel->mShake + panel->mNameOffset + flip);
 }
 
-// NONMATCHING: register allocation (the game keeps the flip offset in registers and spills the shake).
+// Moves the name panel by shake (on the other side if flipped).
+static inline void DinoTalkShakePanel(DinoTalkWindowNamePanel *panel, MPoint shake) {
+    panel->mShake = shake;
+    DinoTalkMovePanel(panel);
+}
+
+// Moves the name panel to pos (on the other side if flipped).
+static inline void DinoTalkPlacePanel(DinoTalkWindowNamePanel *panel, MPoint pos) {
+    panel->mPos = pos;
+    DinoTalkMovePanel(panel);
+}
+
+// Opens the panel to frame tiles, showing as much of the name as fits.
+static inline void DinoTalkOpenPanel(DinoTalkWindowNamePanel *panel, u32 frame) {
+    panel->mUnkAC = std::min(frame, panel->mTiles);
+    panel->mPanel->Play(panel->mUnkAC + 1, 0);
+    panel->mPanel->Show();
+    panel->mName->Clear();
+    u32 width = panel->mUnkAC * 8;
+    u32 margin = (panel->mPanelWidth - panel->mWidth) / 2;
+    if (width > margin) {
+        u32 left = width - margin;
+        std::wstring shown;
+        std::wstring rest;
+        rest = panel->mText;
+        while (!rest.empty()) {
+            wchar_t c = rest.c_str()[0];
+            MPoint size = panel->mFont->GetGlyphSize(c);
+            if (size.x > left) {
+                break;
+            }
+            left -= size.x;
+            shown.push_back(c);
+            rest.erase(rest.begin());
+        }
+        panel->mName->Print(std::wstring(shown));
+    }
+}
+
+// Slides the window in over 16 frames, the name panel opening a tile a frame with as much of the name as fits.
+void DinoTalkWindow::StateOpen() {
+    if (mFlip && mNamePanel == NULL) {
+        mUnk8C = 0x10;
+    }
+    DinoTalkWindowNamePanel *panel = mNamePanel;
+    if (panel != NULL) {
+        if (!mFlip) {
+            DinoTalkPlacePanel(panel, MPoint(0x10, mUnk8C + 0x68));
+        } else {
+            DinoTalkPlacePanel(panel, MPoint(0x10, 0x78));
+        }
+        DinoTalkOpenPanel(mNamePanel, mUnk8C);
+    }
+    if (!mFlip) {
+        ((MTextPicture *)mFrame)->SetPosition(-0x300, mUnk8C + 0x60);
+    }
+    if (mUnk8C++ >= 0x10) {
+        mConsoleTasks->Run();
+        mPos = mFrame->GetPosition();
+        mConsolePos = mConsole->GetPosition();
+        mStarted = TRUE;
+        mState = data_020b62f0.StateShow_20;
+    }
+}
+
 void DinoTalkWindow::StateShow() {
     if (mUnkF4 && IsPageDone() && !mUnkB0) {
         mNextMark->Show();
@@ -199,19 +262,146 @@ void DinoTalkWindow::StateShow() {
     }
     mUnkAC--;
     u32 n = mUnkAC;
-    int y = gDinoResource->GetRandom()->Next(n * 2 + 1) - n;
+    // (Signed here, unsigned below: the game works the range out twice.)
+    int y = gDinoResource->GetRandom()->Next((int)n * 2 + 1) - n;
     int x = gDinoResource->GetRandom()->Next(n * 2 + 1) - mUnkAC;
+    MPoint shake(x, y);
     DinoTalkWindowNamePanel *panel = mNamePanel;
     if (panel != NULL) {
-        DinoTalkShakePanel(panel, MPoint(x, y));
+        DinoTalkShakePanel(panel, shake);
     }
-    mFrame->SetPosition(MPoint(mPos.x + x, mPos.y + y));
-    mConsole->SetPosition(MPoint(mConsolePos.x + x, mConsolePos.y + y));
+    mFrame->SetPosition(mPos + shake);
+    mConsole->SetPosition(mConsolePos + shake);
 }
 
 BOOL DinoTalkWindow::IsAnimating() {
     return !mAnims->IsEmpty();
 }
+
+// Reads a decimal number from the console (pushing back the character after it).
+static inline int DinoTalkReadNumber(MConsole *console) {
+    int n = 0;
+    while (!console->IsEmpty()) {
+        u32 c = console->PopChar();
+        if (c >= '0' && c <= '9') {
+            n *= 10;
+            n += c - '0';
+        } else {
+            console->PushChar(c);
+            break;
+        }
+    }
+    return n;
+}
+
+extern "C" double atof(const char *s);
+
+// Reads a typing rate (a decimal fraction) from the console.
+static inline MFx32 DinoTalkReadRate(MConsole *console) {
+    std::string text;
+    while (!console->IsEmpty()) {
+        u32 ch = console->PopChar();
+        if (ch > 0x100 || strchr("-+0123456789.", ch) == NULL) {
+            console->PushChar(ch);
+            break;
+        }
+        text.push_back((char)ch);
+    }
+    double value = atof(text.c_str());
+    return MFx32::FromRaw((fx32)((float)value > 0 ? (float)value * 4096.0f + 0.5f : (float)value * 4096.0f - 0.5f));
+}
+
+// (The game keeps each "%d" separately.)
+#pragma dont_reuse_strings on
+BOOL DinoTalkConsoleFilter::Filter(MConsole *console, int c) {
+    if (c != '$') {
+        if (console->GetSpeed() != MFx32(0)) {
+            DinoSoundPlaySe(mSe, 0);
+        }
+        return FALSE;
+    }
+    if (console->IsEmpty()) {
+        return TRUE;
+    }
+    switch ((u32)console->PopChar()) {
+    case 'p': {
+        DinoPlayerData player;
+        gDinoBackup->GetPlayer(&player, 0);
+        std::wstring name((const wchar_t *)player.name);
+        for (std::wstring::const_reverse_iterator it = name.rbegin(); it != name.rend(); ++it) {
+            console->PushChar(*it);
+        }
+        break;
+    }
+    case 'N': {
+        DinoPlayerUnk58 rock;
+        gDinoBackup->GetPlayerUnk58(&rock);
+        std::wstring name = MDecodeUtf8(gDinoBackup->GetEntryName((const DinoBackupEntry *)&rock));
+        for (std::wstring::const_reverse_iterator it = name.rbegin(); it != name.rend(); ++it) {
+            console->PushChar(*it);
+        }
+        break;
+    }
+    case 'f':
+        console->PushChar(12);
+        break;
+    case 'a':
+        mWindow->SetUnkB0(DinoTalkReadNumber(console) != 0);
+        break;
+    case 't':
+        mWindow->Pause(DinoTalkReadNumber(console));
+        break;
+    case 'e':
+        mWindow->NextPage();
+        break;
+    case 'n':
+        if (mFont != NULL) {
+            ((DinoCommonFont *)mFont)->Select(DinoTalkReadNumber(console));
+        }
+        break;
+    case 'v': {
+        char buf[0x100];
+        OS_SPrintf(buf, "%d", gDinoBackup->GetLocalVar(DinoTalkReadNumber(console)));
+        for (int i = strlen(buf) - 1; i >= 0; i--) {
+            console->PushChar(buf[i]);
+        }
+        break;
+    }
+    case 'V': {
+        char buf[0x100];
+        OS_SPrintf(buf, "%d", gDinoBackup->GetSystemVar(DinoTalkReadNumber(console)));
+        for (int i = strlen(buf) - 1; i >= 0; i--) {
+            console->PushChar(buf[i]);
+        }
+        break;
+    }
+    case 'w':
+        mWindow->SetRate(DinoTalkReadRate(console));
+        break;
+    case 'q':
+        mWindow->SetUnkAC(DinoTalkReadNumber(console));
+        break;
+    case 'c':
+        if (!console->IsEmpty()) {
+            u32 color = console->PopChar();
+            if (color >= '0' && color <= '9') {
+                color -= '0';
+            } else if (color >= 'a' && color <= 'f') {
+                color -= 'a' - 10;
+            } else if (color >= 'A' && color <= 'F') {
+                color -= 'A' - 5;
+            } else {
+                color = 0;
+            }
+            if (mFont != NULL) {
+                mFont->SetShadowColor(color + 1);
+            }
+        }
+        break;
+    }
+    return TRUE;
+}
+#pragma dont_reuse_strings reset
 
 // String members the game emits in this file (made explicitly until the filter code using them is decompiled).
 template std::wstring::const_iterator std::wstring::erase(std::wstring::const_iterator p);
@@ -235,9 +425,8 @@ std::wstring &DinoTalkFilterReplaceAnchor(std::wstring &s, const std::wstring &t
 #pragma dont_inline reset
 
 // An opaque 15-bit color from 8-bit components.
-#define DINO_TALK_RGB(r, g, b) (0x8000 | ((u32) (r) >> 3) | (((u32) (g) >> 3) << 5) | (((u32) (b) >> 3) << 10))
+#define DINO_TALK_RGB(r, g, b) ((((u32) (b) >> 3) << 10) | ((((u32) (g) >> 3) << 5) | (((u32) (r) >> 3) | 0x8000)))
 
-// NONMATCHING: the game reloads `colored` after its first store, and allocates the color pointers differently.
 DinoTalkWindow::DinoTalkWindow(MDisplay *display, std::string speaker, int oam, int priority, u8 flip)
     : MProcess(display), mText(MDecodeUtf8(speaker)), mUnkB0(0), mOam(oam), mFlip(flip) {
     u32 option = gDinoBackup->GetUnk34_16();
@@ -250,7 +439,7 @@ DinoTalkWindow::DinoTalkWindow(MDisplay *display, std::string speaker, int oam, 
         mOffset.x = 0;
         mOffset.y = 0;
     }
-    BOOL colored;
+    bool colored;
     mStarted = colored = FALSE;
     u32 se = mText.size() == 0 ? 0xAE : 0xAA;
     const DinoTalkSettings *settings = (const DinoTalkSettings *) gDinoResource->GetExcavate7C();
@@ -289,7 +478,7 @@ DinoTalkWindow::DinoTalkWindow(MDisplay *display, std::string speaker, int oam, 
     mConsole->SetPosition(MPoint(data_020b62f0.unk18.x + mOffset.x, data_020b62f0.unk18.y + mOffset.y));
     mConsole->SetUnk44(12);
     mConsole->SetFilter(new DinoTalkConsoleFilter(font, this, se));
-    mConsoleTasks = new MSerialTaskSet;
+    mConsoleTasks = new MParallelTaskSet;
     GetParallel()->AddTail(mConsoleTasks);
     mConsoleTasks->AddTail(mConsole);
     mConsoleTasks->mState = 1;
@@ -352,7 +541,14 @@ DinoTalkWindowNamePanel::DinoTalkWindowNamePanel(DinoTalkWindow *owner, std::wst
     GetSerial()->AddTail(new MTimer(1), mName->CreateShowTransfer());
 }
 
-// NONMATCHING: this and the zero swap registers (r5/r6), and the position temporaries' stack slots.
+// Slides the name panel and its name down off the screen.
+static inline MTask *DinoTalkCloseNamePanel(DinoTalkWindowNamePanel *panel) {
+    return (new MParallelTaskSet(TRUE))
+        ->Add(panel->mPanel->CreateCoordAnime(panel->mPos, panel->mPos.Offset(0, 0x60), 0x14, 2))
+        ->Add(panel->mName->CreateCoordAnime(panel->mPos + panel->mNameOffset,
+                                             (panel->mPos + panel->mNameOffset).Offset(0, 0x60), 0x14, 2));
+}
+
 MTask *DinoTalkWindow::CreateCloseTask() {
     mUnkF4 = FALSE;
     mUnkAC = 0;
@@ -368,24 +564,22 @@ MTask *DinoTalkWindow::CreateCloseTask() {
                      mConsole->CreateCoordAnime(mConsole->GetPosition(), mConsole->GetPosition().Offset(0, 0x60), 0x14, 2));
         DinoTalkWindowNamePanel *panel = mNamePanel;
         if (panel != NULL) {
-            MPoint name = panel->mPos + panel->mNameOffset;
-            MTask *nameAnime = panel->mName->CreateCoordAnime(name, name.Offset(0, 0x60), 0x14, 2);
-            MTask *panelAnime = panel->mPanel->CreateCoordAnime(panel->mPos, panel->mPos.Offset(0, 0x60), 0x14, 2);
-            MParallelTaskSet *anims = new MParallelTaskSet(TRUE);
-            anims->AddTail(panelAnime, nameAnime);
-            set->AddTail(anims);
+            set->AddTail(DinoTalkCloseNamePanel(panel));
         }
     } else {
         mConsole->Hide();
         if (mNamePanel != NULL) {
             set->AddTail(MTaskExitTransfer::Create(mNamePanel));
         }
-        MSerialTaskSet *slide = new MSerialTaskSet(TRUE);
-        slide->AddTail(mFrame->CreateCoordTransfer(-0x300, mOffset.y + 0x70), new MTimer(3),
-                       mFrame->CreateCoordTransfer(-0x200, mOffset.y + 0x70), new MTimer(3),
-                       mFrame->CreateCoordTransfer(-0x100, mOffset.y + 0x70), new MTimer(3),
-                       mFrame->CreateCoordTransfer(0, mOffset.y + 0x70), new MTimer(3));
-        set->AddTail(slide);
+        set->AddTail((new MSerialTaskSet(TRUE))
+                         ->Add(mFrame->CreateCoordTransfer(-0x300, mOffset.y + 0x70))
+                         ->Add(new MTimer(3))
+                         ->Add(mFrame->CreateCoordTransfer(-0x200, mOffset.y + 0x70))
+                         ->Add(new MTimer(3))
+                         ->Add(mFrame->CreateCoordTransfer(-0x100, mOffset.y + 0x70))
+                         ->Add(new MTimer(3))
+                         ->Add(mFrame->CreateCoordTransfer(0, mOffset.y + 0x70))
+                         ->Add(new MTimer(3)));
     }
     return set;
 }

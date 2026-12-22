@@ -2,6 +2,8 @@
 
 // Derived destructors have their bases' destructor bodies inlined; auto-inlining the ones defined above does that.
 #pragma auto_inline on
+// (The game's -ipa file build: needed to inline the digit's constructor, and its SetValue, into the part's.)
+#pragma ipa file
 
 #include <algorithm>
 #include <new>
@@ -34,6 +36,9 @@
 #include "game/dino_sound.h"
 #include "game/dino_event_talk_window.h"
 #include "game/dino_static_init.h"
+#include "m/3d.h"
+#include "m/3d_scene.h"
+#include "m/anm_model.h"
 
 DinoUiReviveStatus::~DinoUiReviveStatus() {
 }
@@ -67,6 +72,7 @@ template class MCallTask1<MBg, MBg, MIndexBitmap *>;
 template MTask *MCreateCallTask(MBg *obj, void (MBg::*func)(MIndexBitmap *), MIndexBitmap * a0);
 template class MCallTask0<MPalUnit, MPalUnit>;
 template MTask *MCreateCallTask(MPalUnit *obj, void (MPalUnit::*func)());
+template MResource<DinoMessageData>::MResource(std::string path);
 #pragma auto_inline reset
 
 // Gives the palettes back (as a task: see State0215e030).
@@ -96,7 +102,9 @@ extern "C" u8 data_ov003_021624c0;
 
 // The TU's pooled pointer-to-member constants (see menu.cpp).
 extern "C" struct {
-    u8 unk00[0x10];
+    u8 unk00[0x08];
+    const char *mShinePath;                         // 0x08: over a part as it comes back
+    u8 unk0C[0x10 - 0x0C];
     const char *mSparkPath;                         // 0x10
     u8 unk14[0x1C - 0x14];
     const char *mDigitPath;                         // 0x1C: a number digit
@@ -105,7 +113,8 @@ extern "C" struct {
     u8 unk2C[0x30 - 0x2C];
     const char *mMaxPath;                           // 0x30: the top value's mark
     void (DinoUiReviveEffect::*CheckSkip_34)();     // 0x34
-    u8 unk3C[0x4C - 0x3C];
+    void (DinoUiReviveEffect::*State0215da04_3C)(); // 0x3C
+    u8 unk44[0x4C - 0x44];
     void (DinoUiReviveEffect::*Leave_4C)();         // 0x4C
     void (DinoUiReviveEffect::*State0215da04_54)(); // 0x54
 
@@ -137,10 +146,13 @@ DinoUiReviveEffect::DinoUiReviveEffect(const DinoCreatureState &creature, const 
     mState = data_ov003_02161d20.Start_94;
 }
 
+// (Called, not inlined, by DinoUiReviveEffect::Start.)
+#pragma auto_inline off
 DinoUiReviveStatus::DinoUiReviveStatus(MDisplay *display, const DinoCreatureInfo &info, u8 flag)
     : MProcess(display), mInfo(info), mFlag(flag) {
     mState = data_ov003_02161d20.Start_74;
 }
+#pragma auto_inline reset
 
 // The first word of a part's state, with its flag.
 struct DinoRevivePartBits {
@@ -172,8 +184,11 @@ extern "C" struct {
 extern "C" const char *data_ov003_02161f5c[];  // (motions - 1)
 extern "C" MPoint data_ov003_02161f78, data_ov003_02161f80, data_ov003_02161f88, data_ov003_02161f90;
 extern "C" struct {
-    u8 unk00[0x5C];
+    u8 unk00[0x54];
+    void (DinoUiReviveEffect::*State0215e9e8_54)(); // 0x54
     void (DinoUiReviveStatus::*State_5C)();    // 0x5C
+    u8 unk64[0x74 - 0x64];
+    void (DinoUiReviveEffect::*CheckSkip2_74)();    // 0x74
 } data_ov003_02161da0;
 
 // MPoint::MPoint(int, int) by its linker name: constructs the game's local statics at their known addresses (placement
@@ -181,8 +196,6 @@ extern "C" struct {
 extern "C" void _ZN6MPointC1Eii(MPoint *point, int x, int y);
 
 // Shows the creature's picture, name, voice and motion, its parts and its four numbers.
-// (Instruction-exact. objdiff scores it 99.99%: the game's call to IsUncleanable, which directly follows this function,
-// resolves 4 bytes back onto this function's last literal, and ours calls a copy in its own section.)
 #pragma dont_inline on
 void DinoUiReviveStatus::Start() {
     MResource<DinoKasekiDefs> defs = gDinoResource->LoadKasekiDefs();
@@ -279,6 +292,139 @@ void DinoUiReviveStatus::Start() {
     mState = data_ov003_02161da0.State_5C;
 }
 #pragma dont_inline reset
+
+extern "C" const char data_ov003_021621a4[];  // the light's picture
+extern "C" const char data_ov003_02162448[];  // the creature's model ("din%03d"-style)
+extern "C" const char data_ov003_02162464[];  // the picture scrolled up the first time
+
+// Rises from below the top screen, blended over the model.
+inline DinoUiReviveEffectLight::DinoUiReviveEffectLight() : MProcess(gLcd->GetTopDisplay()), mAngle(0), mTimer(0) {
+    MDisplayScope scope(GetDisplay());
+    mPicture = new MTextPicture(std::string(data_ov003_021621a4), TRUE, false);
+    mPicture->SetPriority(1);
+    mPicture->SetPosition(0, -0x60);
+    mParallel.AddTail(mPicture);
+    gCurrentDisplay->mBlend->SetMode(1);
+    gCurrentDisplay->mBlend->SetAlpha(16, 16);
+    MBlend *blend = gCurrentDisplay->mBlend;
+    blend->SetTarget1(mPicture->GetPlaneMask());
+    gCurrentDisplay->mBlend->SetTarget2(0x3F);
+    mHeight = 0;
+}
+
+// Sets the screens up: the creature's model turning on the top screen (the camera placed for its size), the light, the
+// picture to scroll the first time (when the creature had no head yet), and the status below.
+void DinoUiReviveEffect::Start() {
+    DinoSoundLoadScene(0x20);
+    DinoSoundPlayBgm(0x7E, 0);
+    mEffectTasks = new MParallelTaskSet();
+    mParallel.AddTail(mEffectTasks);
+    MSingleInputHub *hub = new MSingleInputHub(1);
+    hub->EnableTouch();
+    mInput = hub->GetInput(0);
+    mParallel.AddTail(hub);
+    MResource<DinoKasekiDefs> defs = gDinoResource->LoadKasekiDefs();
+    mUncleanable = defs.Get()->GetDef((mUnk94.index - 1) * 4 + 1)->IsUncleanable();
+    mPartCount = mUncleanable ? 1 : 4;
+    gLcd->mMain->ResetHooks();
+    gLcd->mSub->ResetHooks();
+    gLcd->mMain->Setup(5, 0, 3, 1, 1, 1);
+    gLcd->mSub->Setup(5, 2, 4, 1, 0, 0);
+    gLcd->mMain->mBg->SetBg0Reserved(1);
+    gLcd->mSub->mBg->SetMode(3);
+    gLcd->SetBottomDisplay(gLcd->mSub);
+    gLcd->mMain->mObj->Show();
+    gLcd->mSub->mObj->Show();
+    gLcd->VSyncNow();
+    SetDisplay(gLcd->GetBottomDisplay());
+    mScene = new M3DScene();
+    mScene->mUnk14 = 1;
+    mScene->mUnk18 = 300 << FX32_SHIFT;
+    mScene->mM3d->mBgCntBits.priority = 3;
+    MFx32 y = MFx32(0);
+    MFx32 height = MFx32(5);
+    MFx32 angle(1);
+    MFx32 distance = MFx32(11);
+    switch (mUnkAC.index) {
+    case 0x29:
+    case 0x2C:
+    case 0x2D:
+    case 0x2E:
+    case 0x2F:
+    case 0x30:
+    case 0x31:
+    case 0x32:
+    case 0x55:
+    case 0x56:
+    case 0x57:
+    case 0x58:
+    case 0x59:
+    case 0x69:
+        distance = MFx32(15);
+        height = MFx32(7);
+        break;
+    case 0x50:
+    case 0x51:
+    case 0x52:
+    case 0x54:
+        distance = MFx32(18);
+        height = MFx32(7);
+        break;
+    case 0x43:
+        height = MFx32(4);
+        distance = MFx32(11);
+        y = MFx32(5);
+        angle = MFx32(1);
+        break;
+    }
+    VecFx32 v;
+    v.x = 0;
+    v.y = height.v;
+    v.z = 0;
+    mScene->SetCameraTarget(&v);
+    v.x = (distance * MFx32::FromRaw(FX_SinIdx(angle.v))).v;
+    v.y = y.v;
+    v.z = (distance * MFx32::FromRaw(FX_CosIdx(angle.v))).v;
+    mScene->SetCameraPos(&v);
+    char path[0x100];
+    OS_SPrintf(path, data_ov003_02162448, mUnk94.index);
+    mModel = new MAnmModel(mScene);
+    mModel->SetFrames(0, 0x40000000);
+    mModel->Load(path, 0);
+    mModel->Run();
+    mModel->mUnkF4 = 1;
+    mModel->mFollowParent = TRUE;
+    mParallel.AddTail(mModel, mScene);
+    MTask *mainFade;
+    MTask *subFade = gLcd->mSub->mBright->CreateFadeInFromBlack(60, 0);
+    mainFade = gLcd->mMain->mBright->CreateFadeInFromBlack(60, 0);
+    MParallelTaskSet *fades = new MParallelTaskSet(TRUE);
+    fades->AddTail(mainFade);
+    fades->AddTail(subFade);
+    mSerial.AddTail(fades);
+    mLight = new DinoUiReviveEffectLight();
+    mParallel.AddTail(mLight);
+    if (mUnk94.parts[0].level == 0) {
+        mUnk94.parts[1].level = 0;
+        mUnk94.parts[2].level = 0;
+        mUnk94.parts[3].level = 0;
+        mUnk114 = TRUE;
+        data_ov003_021624c0 = mUnk114;
+        mScroller = new MTextPicture(gLcd->GetTopDisplay(), std::string(data_ov003_02162464), TRUE, false);
+        mScroller->SetPriority(2);
+        mScroller->Show();
+        mParallel.AddTail(mScroller);
+    } else {
+        DinoUiReviveEffectLight *light = mLight;
+        light->mHeight = 0x60;
+        light->mPicture->Show();
+        mUnk114 = FALSE;
+        data_ov003_021624c0 = mUnk114;
+    }
+    mStatus = new DinoUiReviveStatus(gLcd->GetBottomDisplay(), (const DinoCreatureInfo &)mUnk94, TRUE);
+    mParallel.AddTail(mStatus);
+    mState = data_ov003_02161d20.State0215da04_3C;
+}
 
 extern "C" const int data_020899fc;
 extern "C" const int data_02089a48;
@@ -470,6 +616,84 @@ void DinoUiReviveEffect::State0215e220() {
     mState = data_ov003_02161d20.State0215ee24_84;
 }
 
+extern "C" const char data_ov003_021624a0[];  // the flash
+
+// Lets the old motion go after a while.
+static inline void DinoReviveLetGo(DinoUiReviveStatusParts *parts, MMotion *old) {
+    MSerialTaskSet *serial = new MSerialTaskSet(TRUE);
+    parts->mParallel.AddTail(serial);
+    serial->Add(new MTimer(DinoReviveFrames(120)))->Add(MTaskExitTransfer::Create(old));
+}
+
+// Makes the part's motion again (when it's shown), letting the old one go after a while.
+static inline void DinoReviveRemake(DinoUiReviveStatusParts *parts) {
+    if (!parts->mMotion->IsHidden()) {
+        MMotion *old = parts->mMotion;
+        old->SetAnchor(2);
+        parts->mMotion = new MMotion(std::string(parts->mText), parts->mOam, 0, 1);
+        parts->mMotion->SetFlip(parts->mFlip, 0);
+        parts->mMotion->GetUnit()->SetMode(1);
+        parts->mMotion->SetPriority(3);
+        parts->mMotion->SetAnchor(1);
+        parts->mMotion->Play(!parts->mUnk95 ? 1 : 2, 0);
+        parts->mMotion->SetPosition(parts->mPos);
+        parts->mParallel.AddTail(parts->mMotion);
+        DinoReviveLetGo(parts, old);
+    }
+}
+
+// Plays the part's motion for its new state with a shine over it; returns the tasks that drop the motion into place
+// and count the level up. (Two inline levels, as the game's stack layout shows.)
+static inline MTask *DinoReviveParts(DinoUiReviveStatusParts *parts, u32 level, bool flag) {
+    DinoReviveRemake(parts);
+    parts->mMotion->Play(!flag ? 1 : 2, 0);
+    MMotion *shine = new MMotion(std::string(data_ov003_02161d20.mShinePath), parts->mOam, 0, 1);
+    shine->SetPosition(parts->mPos);
+    shine->GetUnit()->SetMode(1);
+    shine->SetPriority(3);
+    shine->Play(1, 0);
+    parts->mParallel.AddTail(shine);
+    parts->mParallel.AddTail(
+        (new MSerialTaskSet(TRUE))->Add(new MTimer(DinoReviveFrames(480)))->Add(MTaskExitTransfer::Create(shine)));
+    return (new MSerialTaskSet(TRUE))
+                        ->Add(parts->mMotion->CreateShowTransfer())
+                        ->Add(parts->mMotion->CreateCoordAnime(MPoint(parts->mPos.x, -0x20), parts->mPos,
+                                                               DinoReviveFrames(120), -3))
+                        ->Add(shine->CreateShowTransfer())
+                        ->Add(parts->mLevel->CreateCountTask(level, flag, 0));
+}
+
+// Brings the part back (see DinoReviveParts), then flashes the top screen.
+void DinoUiReviveEffect::State0215e274() {
+    DinoSoundPlaySe(0x7F, 0);
+    bool flag = mUnkAC.parts[mUnkC8].unk19;
+    u32 level = mUnkAC.parts[mUnkC8].level;
+    DinoUiReviveStatusParts *parts = mStatus->GetParts(mUnkC8);
+    mSerial.AddTail(DinoReviveParts(parts, level, flag));
+    mFlash = new MTextPicture(std::string(data_ov003_021624a0), TRUE, false);
+    gCurrentDisplay->mBlend->SetMode(3);
+    gCurrentDisplay->mBlend->SetAlpha(16, 0);
+    MBlend *blend = gCurrentDisplay->mBlend;
+    blend->SetTarget1(mFlash->GetPlaneMask() ^ 0x3F);
+    gCurrentDisplay->mBlend->SetTarget2(0x3F);
+    mParallel.AddTail(mFlash);
+    MTask *move;
+    MTask *fade;
+    blend = gCurrentDisplay->mBlend;
+    fade = blend->CreateFadeRatioAnime(0, 16, DinoReviveFrames(60), 0);
+    MPoint from(0, 192);
+    MPoint to(0, 0);
+    move = mFlash->CreateCoordAnime(from, to, DinoReviveFrames(60), -2);
+    MParallelTaskSet *anims = new MParallelTaskSet(TRUE);
+    anims->AddTail(move);
+    anims->AddTail(fade);
+    MTask *show = mFlash->CreateShowTransfer();
+    MSerialTaskSet *serial = &mSerial;
+    serial->AddTail(show);
+    serial->AddTail(anims);
+    mState = data_ov003_02161da0.State0215e9e8_54;
+}
+
 // A duration of the effect, scaled for which version of it plays.
 int DinoReviveFrames(int frames);
 
@@ -481,12 +705,12 @@ void DinoUiReviveEffect::State0215ec2c() {
     MTask *timer = new MTimer(1);
     MTask *fade;
     MTask *exit;
-    exit = MTaskExitTransfer::Create(mUnk124);
+    exit = MTaskExitTransfer::Create(mFlash);
     MBlend *blend = gCurrentDisplay->mBlend;
     fade = blend->CreateFadeRatioAnime(16, 0, DinoReviveFrames(60), 0);
     MPoint from(0, 0);
     MPoint to(0, 192);
-    MTask *move = mUnk124->CreateCoordAnime(from, to, DinoReviveFrames(60), 2);
+    MTask *move = mFlash->CreateCoordAnime(from, to, DinoReviveFrames(60), 2);
     MParallelTaskSet *anims = new MParallelTaskSet(TRUE);
     anims->AddTail(move);
     anims->AddTail(fade);
@@ -502,6 +726,28 @@ void DinoUiReviveEffect::State0215ec2c() {
         mSerial.AddTail(new DinoEventTalkWindow(gCurrentDisplay, text, 0, 0));
     }
     mState = data_ov003_02161d20.State0215da04_EC;
+}
+
+static inline bool DinoReviveHasHead(const DinoCreatureState *creature) {
+    return creature->parts[0].level != 0;
+}
+
+// Brings the next part back (with a sound for whether the creature's level went up), letting a button skip after.
+void DinoUiReviveEffect::State0215ee24() {
+    if (DinoReviveHasHead(&mCreature)) {
+        if (DinoGetCreatureLevel(&mCreature) == DinoGetCreatureLevel(&mUnkAC)) {
+            DinoSoundPlaySe(0x80, 0);
+        } else {
+            DinoSoundPlaySe(0x571, 0);
+        }
+    } else {
+        GetSerial()->AddTail(DinoSoundCreateStopSeTask(0x80, 5), new MTimer(5), DinoSoundCreatePlaySeTask(0x80, 0));
+    }
+    bool flag = mUnkAC.parts[mUnkC8].unk19;
+    u32 level = mUnkAC.parts[mUnkC8].level;
+    DinoUiReviveStatusParts *parts = mStatus->GetParts(mUnkC8);
+    mEffectTasks->AddTail(DinoReviveParts(parts, level, flag));
+    mState = data_ov003_02161da0.CheckSkip2_74;
 }
 
 // Scrolls the picture up from a random place across, with a sound on the way.
@@ -617,25 +863,46 @@ u32 DinoGetCreatureLevel(const DinoCreatureState *creature) {
     return (DinoGetCreatureTotal(creature) - 50) / kCreatureLevelLimits[0] + 1;
 }
 
+// DinoGetCreatureTotal and DinoGetCreatureLevel with the sum declared first (inlined into the experience to the next
+// level, where the game puts the sum below the cap).
+static inline u32 DinoCreatureTotalSumFirst(const DinoCreatureState *creature) {
+    if (creature->parts[0].level == 0) {
+        return 0;
+    }
+    u32 sum, max;
+    sum = creature->unk0_8 + (creature->parts[0].level + creature->parts[1].level + creature->parts[2].level +
+                              creature->parts[3].level);
+    max = kCreatureLevelLimits[0] * 11 + 50;
+    return std::min(max, sum);
+}
+static inline u32 DinoCreatureLevelSumFirst(const DinoCreatureState *creature) {
+    if (creature->parts[0].level == 0) {
+        return 0;
+    }
+    return (DinoCreatureTotalSumFirst(creature) - 50) / kCreatureLevelLimits[0] + 1;
+}
+
 // The experience a creature still needs for its next level (0 at the top level).
-// NONMATCHING: 98%, the two inlined std::min temporaries swap stack slots.
 u32 DinoGetCreatureExpToNext(const DinoCreatureState *creature) {
     u32 next;
     if (creature->parts[0].level == 0) {
         next = 0;
     } else {
-        u32 level = DinoGetCreatureLevel(creature);
+        u32 level = DinoCreatureLevelSumFirst(creature);
         next = level == 12 ? 0 : level + 1;
     }
     if (next == 0) {
         return 0;
     }
-    return kCreatureLevelLimits[0] * (next - 1) + 50 - DinoGetCreatureTotal(creature);
+    return (next - 1) * kCreatureLevelLimits[0] + 50 - DinoGetCreatureTotal(creature);
 }
 
+// (Called, not inlined, by DinoUiReviveEffect::State0215e274.)
+#pragma auto_inline off
 DinoUiReviveStatusParts *DinoUiReviveStatus::GetParts(int i) {
     return mParts[i];
 }
+#pragma auto_inline reset
 
 #pragma dont_inline on
 void DinoUiReviveStatus::SetCreature(const DinoCreatureState &creature) {
@@ -672,31 +939,11 @@ extern "C" const char data_ov003_02161f98[];    // the value's format
 
 extern "C" const char data_ov003_02161f9c[];    // zero's format (the mark)
 extern "C" const char data_ov003_02161fa4[];    // the value's format (the mark)
+extern "C" volatile u32 data_ov003_021624cc;            // the digit offsets' guard
+extern "C" MPoint data_ov003_02161f44, data_ov003_02161f4c, data_ov003_02161f54;    // the digit offsets
 
-// Three digits of a number and the mark shown in their place at the top value.
-// NONMATCHING: the game keeps the loop counter, the digit slot and pos on the stack (and the offsets static is
-// named by address there).
-DinoUiReviveStatusDigit::DinoUiReviveStatusDigit(MSmartOam *oam, MPoint pos, u8 unk88, u32 value, u8 unk90, u8 unk91,
-                                                 u8 unk92)
-    : MProcess(NULL) {
-    mOam = oam;
-    mUnk90 = unk90;
-    mUnk91 = unk91;
-    mUnk92 = unk92;
-    mMotion = new MMotion(std::string(data_ov003_02161d20.mMaxPath), mOam, 0, 1);
-    mMotion->SetPosition(pos);
-    mMotion->SetPriority(3);
-    mMotion->SetAnchor(3);
-    mParallel.AddTail(mMotion);
-    for (u32 i = 0; i < 3; i++) {
-        static const MPoint sOffsets[3] = {MPoint(-12, 0), MPoint(-4, 0), MPoint(4, 0)};
-        mDigits[i] = new MMotion(std::string(data_ov003_02161d20.mDigitPath), mOam, 0, 1);
-        mDigits[i]->SetPriority(3);
-        mDigits[i]->SetAnchor(3);
-        mDigits[i]->SetPosition(MPoint(pos.x + sOffsets[i].x, pos.y + sOffsets[i].y));
-        mDigits[i]->Show();
-        mParallel.AddTail(mDigits[i]);
-    }
+// Shows the value.
+inline void DinoUiReviveStatusDigit::SetValue(u32 value, u8 unk88) {
     mValue = value;
     mUnk88 = unk88;
     if (mValue == 0) {
@@ -742,8 +989,84 @@ DinoUiReviveStatusDigit::DinoUiReviveStatusDigit(MSmartOam *oam, MPoint pos, u8 
     }
 }
 
+// Three digits of a number and the mark shown in their place at the top value.
+// NONMATCHING: 98%, the game keeps the new digit's slot address (this + i * 4) on the stack across the path string's
+// destructor for the first call after the store; ours recomputes it. (Inline so the part's constructor inlines it;
+// the calls in Start come before this definition, so the out-of-line copy is still emitted.)
+inline DinoUiReviveStatusDigit::DinoUiReviveStatusDigit(MSmartOam *oam, MPoint pos, u8 unk88, u32 value, u8 unk90, u8 unk91,
+                                                 u8 unk92)
+    : MProcess(NULL) {
+    mOam = oam;
+    mUnk90 = unk90;
+    mUnk91 = unk91;
+    mUnk92 = unk92;
+    mMotion = new MMotion(std::string(data_ov003_02161d20.mMaxPath), mOam, 0, 1);
+    mMotion->SetPosition(pos);
+    mMotion->SetPriority(3);
+    mMotion->SetAnchor(3);
+    mParallel.AddTail(mMotion);
+    for (u32 i = 0; i < 3; i++) {
+        // (A function-local static table of the digits' offsets.)
+        if (!(data_ov003_021624cc & 1)) {
+            data_ov003_02161f44.x = -12;
+            data_ov003_02161f44.y = 0;
+            data_ov003_02161f4c.x = -4;
+            data_ov003_02161f4c.y = 0;
+            data_ov003_02161f54.x = 4;
+            data_ov003_02161f54.y = 0;
+            data_ov003_021624cc |= 1;
+        }
+        mDigits[i] = new MMotion(std::string(data_ov003_02161d20.mDigitPath), mOam, 0, 1);
+        mDigits[i]->SetPriority(3);
+        mDigits[i]->SetAnchor(3);
+        mDigits[i]->SetPosition(MPoint(pos.x + (&data_ov003_02161f44)[i].x, pos.y + (&data_ov003_02161f44)[i].y));
+        mDigits[i]->Show();
+        mParallel.AddTail(mDigits[i]);
+    }
+    SetValue(value, unk88);
+}
+
+// The bytes of a part's def the part reads.
+struct DinoRevivePartDef {
+    u8 unk00;
+    u8 flip;            // 0x01
+    u8 unk02[0x08 - 0x02];
+    u32 motion;         // 0x08: the part's motion's number
+};
+
+extern "C" const char data_ov003_02162378[];    // the part's motion's path format
+
+// One part of the fossil, with its level under it.
+// NONMATCHING: 98.8%, the inlined digit constructor's slot address spill (above), and its two DinoCreatureState
+// temporaries take each other's stack slots.
+DinoUiReviveStatusParts::DinoUiReviveStatusParts(MSmartOam *oam, MPoint pos, u8 flag, u32 level, u32 part)
+    : MProcess(NULL), mOam(oam) {
+    mUnk95 = flag;
+    mLevel = new DinoUiReviveStatusDigit(oam, MPoint(pos.x, pos.y - 10), flag, level, 0, 0, 0);
+    mParallel.AddTail(mLevel);
+    pos.y -= 0x42;
+    mPos = pos;
+    MResource<DinoKasekiDefs> defs = gDinoResource->LoadKasekiDefs();
+    const DinoRevivePartDef *def = (const DinoRevivePartDef *)defs.Get()->GetDef(part);
+    mFlip = def->flip;
+    char text[0x100];
+    OS_SPrintf(text, data_ov003_02162378, def->motion);
+    mText = text;
+    mMotion = new MMotion(std::string(mText), mOam, 0, 1);
+    mMotion->SetFlip(mFlip, 0);
+    mMotion->GetUnit()->SetMode(1);
+    mMotion->SetPriority(3);
+    mMotion->SetAnchor(1);
+    mMotion->Play(mUnk95 ? 2 : 1, 0);
+    mMotion->SetPosition(mPos);
+    mParallel.AddTail(mMotion);
+    if (level) {
+        mMotion->Show();
+    }
+}
+
 // Shows the value's digits (or, at the top value, the motion instead), each digit popping up after the last.
-MTask *DinoUiReviveStatusDigit::CreateCountTask(u32 value, u8 unk88, u8 unk) {
+inline MTask *DinoUiReviveStatusDigit::CreateCountTask(u32 value, u8 unk88, u8 unk) {
     mValue = value;
     mUnk88 = unk88;
     MSerialTaskSet *set = new MSerialTaskSet(TRUE);
@@ -798,6 +1121,8 @@ void DinoUiReviveEffectLight::Idle() {
 #pragma auto_inline off
 // A vector member the game emits in this file (made explicitly until the code that uses it is decompiled).
 template void std::__vec_deleter<MMotionFile, std::allocator<MMotionFile> >::sub_push_back(const MMotionFile &x, Metrowerks::int2type<false>);
+// (append_realloc's temporary's base, emitted ahead of the temporary's destructor.)
+template std::__vec_deleter<MMotionFile, std::allocator<MMotionFile> &>::~__vec_deleter();
 
 // (Calling these here emits the out-of-line copies of inline functions the game emits in this file.)
 #pragma dont_inline on
@@ -836,6 +1161,8 @@ extern "C" void func_ov003_0215cf1c() {
 }
 
 // The file's static initialization (see dino_static_init.h).
+// NONMATCHING: 99.8%, under -ipa file the two rects' dead stack temporaries are laid out per rect where the game
+// interleaves them (the non-ipa build matched; splitting the init into one static object per line gets closer).
 #pragma always_inline on
 static struct DinoUiReviveStatusStaticInit {
     DinoUiReviveStatusStaticInit() {

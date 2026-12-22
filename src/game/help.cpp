@@ -75,36 +75,54 @@ void DinoHelpDriver::RemoveBase(DinoHelpBase *base) {
         OS_Terminate();
     }
     mBases.erase(it);
-    sHelpCurrentBase = mBases.size() == 0 ? NULL : mBases.back();
+    if (mBases.size() == 0) {
+        sHelpCurrentBase = NULL;
+    } else {
+        sHelpCurrentBase = mBases.back();
+    }
 }
 
+// (The game's search makes one more by-value copy of each iterator than std::find does.)
+template <typename It, typename T> static inline It HelpFind(It first, It last, const T &value) {
+    return std::find(first, last, value);
+}
+
+// NONMATCHING (at optimization level 3, as the game was): the game keeps the search's result in its loop slot.
+#pragma optimization_level 3
 BOOL DinoHelpDriver::HasBase(DinoHelpBase *base) {
     OSMutex *mutex = &sHelpMutex.mutex;
     OS_LockMutex(mutex);
-    BOOL found = std::find(mBases.begin(), mBases.end(), base) != mBases.end();
+    std::list<DinoHelpBase *>::iterator e = mBases.end();
+    std::list<DinoHelpBase *>::iterator b = mBases.begin();
+    BOOL found = HelpFind(b, e, base) != mBases.end();
     OS_UnlockMutex(mutex);
     return found;
 }
+#pragma optimization_level reset
 
 void DinoHelpDriver::AddItem(DinoHelpItem *item) {
     MScopedLock lock(&sHelpMutex.mutex, TRUE);
     mItems.push_back(item);
 }
 
+// (The erase's copy, made in an inline helper, takes the lowest slot; rebuilt from the node, it reuses the loop's
+// register for the iterator instead of reloading it.)
+template <typename M, typename It> static inline void HelpErase(M &m, const It &it) {
+    m.erase(It(it.node_));
+}
+
+// (The lock is an MMutexLock: ipa promotes it, but its slot stays at the top of the frame.)
 void DinoHelpDriver::RemoveItem(DinoHelpItem *item) {
-    OS_LockMutex(&sHelpMutex.mutex);
+    MMutexLock lock(&sHelpMutex.mutex);
     mItems.erase(std::find(mItems.begin(), mItems.end(), item));
     // Drop the entries linking to or from the item.
-    std::multimap<u32, std::pair<u32, u32> >::iterator it = mEntries.begin();
-    while (it != mEntries.end()) {
-        if (it->first == (u32) item || it->second.second == (u32) item) {
-            mEntries.erase(it);
-            it = mEntries.begin();
-        } else {
-            ++it;
+again:
+    for (std::multimap<u32, std::pair<u32, u32> >::iterator it = mEntries.begin(); it != mEntries.end(); ++it) {
+        if ((DinoHelpItem *) it->first == item || (DinoHelpItem *) it->second.second == item) {
+            HelpErase(mEntries, it);
+            goto again;
         }
     }
-    OS_UnlockMutex(&sHelpMutex.mutex);
 }
 
 void DinoHelpDriver::AddHook(DinoHelpHook *hook) {
@@ -137,7 +155,11 @@ void DinoHelpDriver::NotifyClose() {
 
 // Whether there is help to show: help is on, the current base is enabled, neither screen is faded and one of the
 // base's enabled items has text.
-// NONMATCHING: the game keeps copies of the list iterators on the stack.
+// (At optimization level 3, as the game was. The loop runs on a list<void *> iterator copied out of a wrapper
+// built from the base's begin(): a separate flat object, so it lives in a register; the wrapper and both
+// begin temporaries take the game's slots above end()'s.)
+typedef std::__list_imp<void *, std::allocator<void *> > HelpItemBase;
+#pragma optimization_level 3
 BOOL DinoHelpDriver::CanShowHelp() {
     MScopedLock lock(&sHelpMutex.mutex, TRUE);
     if (mEnableCount <= 0) {
@@ -153,30 +175,35 @@ BOOL DinoHelpDriver::CanShowHelp() {
         (gLcd->GetBottomDisplay()->mBright->GetMode() != 0 && gLcd->GetBottomDisplay()->mBright->GetFactor() != 0)) {
         return FALSE;
     }
-    for (std::list<DinoHelpItem *>::iterator it = mItems.begin(); it != mItems.end(); it++) {
-        if ((*it)->mBase == sHelpCurrentBase && (*it)->IsEnabled() && (*it)->GetText() != NULL &&
-            (*it)->GetText()[0] != '\0') {
+    for (HelpItemBase::iterator it = std::list<DinoHelpItem *>::iterator(mItems.HelpItemBase::begin()).it_;
+         it != mItems.end().it_; it++) {
+        if (((DinoHelpItem *) *it)->mBase == sHelpCurrentBase && ((DinoHelpItem *) *it)->IsEnabled() &&
+            ((DinoHelpItem *) *it)->GetText() != NULL && ((DinoHelpItem *) *it)->GetText()[0] != '\0') {
             return TRUE;
         }
     }
     return FALSE;
 }
+#pragma optimization_level reset
 
+// (At optimization level 3: the game keeps the entry pair and the result in their own stack slots.)
+#pragma optimization_level 3
 void DinoHelpDriver::AddEntry(u32 a, u32 b, u32 c) {
     MScopedLock lock(&sHelpMutex.mutex, TRUE);
-    mEntries.insert(std::multimap<u32, std::pair<u32, u32> >::value_type(a, std::make_pair(b, c)));
+    std::pair<u32, u32> p = std::make_pair(b, c);
+    mEntries.insert(std::multimap<u32, std::pair<u32, u32> >::value_type(a, p));
 }
+#pragma optimization_level reset
 
+// (The key is compared as a pointer, as RemoveItem compares it with the item: that gives the game's cmp order.)
 void DinoHelpDriver::RemoveEntry(u32 a, u32 b) {
-    OS_LockMutex(&sHelpMutex.mutex);
+    MMutexLock lock(&sHelpMutex.mutex);
     for (std::multimap<u32, std::pair<u32, u32> >::iterator it = mEntries.begin(); it != mEntries.end(); ++it) {
-        if (a == it->first && b == it->second.first) {
-            mEntries.erase(it);
-            OS_UnlockMutex(&sHelpMutex.mutex);
+        if ((void *) it->first == (void *) a && it->second.first == b) {
+            HelpErase(mEntries, it);
             return;
         }
     }
-    OS_UnlockMutex(&sHelpMutex.mutex);
 }
 
 void DinoHelpDriver::Enable() {
@@ -392,12 +419,17 @@ DinoHelpItem *DinoHelpSign::GetItem() {
 void DinoHelpSign::OnDecide() {
 }
 
+// (Through a pointer: the game copies the rect through a pointer register, after freeing the frame.)
+static inline MRect DinoHelpTopShift(const MRect *rect) {
+    MRect r = *rect;
+    r.top += kHelpTopScreenOffset;
+    r.bottom += kHelpTopScreenOffset;
+    return r;
+}
+
 MRect DinoHelpSign::GetFrame() {
     if (mItem->GetDisplay() == gLcd->GetTopDisplay()) {
-        MRect frame = mItem->GetRect();
-        frame.top += kHelpTopScreenOffset;
-        frame.bottom += kHelpTopScreenOffset;
-        return frame;
+        return DinoHelpTopShift(&mItem->GetRect());
     }
     return mItem->GetRect();
 }
@@ -509,15 +541,20 @@ void DinoHelpStatus::OpenStep() {
 
 extern const MFx32 data_020b5814; // frames per pixel
 
-// NONMATCHING: stack slots only (the game has the frame count's temporaries below the points', as if all one
-// statement, yet works out dx before the first point's position).
+// (Inline, two deep, so its MFx32 temporaries sit below the caller's points on the stack in the game's order.)
+static inline int DinoHelpScrollFrames2(MSmartObjCanvas *canvas) {
+    return MFx32ToInt(MFx32(canvas->GetWidth() - 256) * data_020b5814);
+}
+static inline int DinoHelpScrollFrames(MSmartObjCanvas *canvas) {
+    return DinoHelpScrollFrames2(canvas);
+}
+
 void DinoHelpStatus::Scroll() {
     if (mCanvas != NULL && mCanvas->GetWidth() > 256) {
-        int frames = MFx32ToInt(MFx32(mCanvas->GetWidth() - 256) * data_020b5814);
+        int frames = DinoHelpScrollFrames(mCanvas);
         int dx = mCanvas->GetWidth() - 256;
-        MPoint to(-dx, mCanvas->GetPosition().y);
-        MPoint from(0, mCanvas->GetPosition().y);
-        mSerial.AddTail(mCanvas->CreateCoordAnime(from, to, frames, 0));
+        mSerial.AddTail(mCanvas->CreateCoordAnime(MPoint(0, mCanvas->GetPosition().y),
+                                                  MPoint(-dx, mCanvas->GetPosition().y), frames, 0));
     }
 }
 
@@ -631,7 +668,6 @@ void DinoHelp::OnStart() {
 }
 
 // Select closes help: the panels slide off their screens, then the menu exits.
-// NONMATCHING: the panel's and the label's point temporaries swap stack slots.
 void DinoHelp::OnIdle() {
     if (!(GetInput()->GetPressed() & (PAD_BUTTON_SELECT | 0x2000))) {
         return;
@@ -641,15 +677,13 @@ void DinoHelp::OnIdle() {
     mUnkAC->Clear();
     for (u32 i = 0; i < 2; i++) {
         mStatus[i]->SetText(0, NULL);
-        MTask *panelMove = mPanels[i]->CreateCoordAnime(
-            mPanels[i]->GetPosition(),
-            mPanels[i]->GetPosition() + (mPanels[i]->GetFrame().GetCenter().x <= 128 ? MPoint(-256, 0) : MPoint(256, 0)),
-            30, 2);
-        MTask *labelMove =
-            mLabels[i]->CreateCoordAnime(mLabels[i]->GetPosition(), mLabels[i]->GetPosition().Offset(-256, 0), 30, 2);
-        MParallelTaskSet *tasks = mTasks;
-        tasks->AddTail(labelMove);
-        tasks->AddTail(panelMove);
+        mTasks->AddTail(
+            mLabels[i]->CreateCoordAnime(mLabels[i]->GetPosition(), mLabels[i]->GetPosition().Offset(-256, 0), 30, 2),
+            mPanels[i]->CreateCoordAnime(mPanels[i]->GetPosition(),
+                                         mPanels[i]->GetPosition() + (mPanels[i]->GetFrame().GetCenter().x <= 128
+                                                                          ? MPoint(-256, 0)
+                                                                          : MPoint(256, 0)),
+                                         30, 2));
         u32 id = mUnkD0[i];
         if (id == mUnkE0) {
             mTasks->AddTail(mMarks[i]->CreatePlayTransfer(4, 0));

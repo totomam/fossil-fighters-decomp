@@ -1,5 +1,8 @@
 // Raster effects.
 
+// The game built this file with -ipa file: inlined temporaries get stack slots in creation order.
+#pragma ipa file
+
 #include <algorithm>
 #include "m/raster.h"
 #include "m/display.h"
@@ -174,15 +177,35 @@ static inline void WriteLine(MRasterSpan *spans, u8 *regs) {
     }
 }
 
-// Calls op for each line of rect on the screen, with the rect's left and right edges.
+// Whether r is at least partly on the screen.
+static inline bool OnScreen(MRect r) { return MRect(0, 0, 256, M_RASTER_LINES).Intersects(r); }
+
+// Calls op for each line of rect on the screen, with the rect's right and left edges (window register order).
 template <class Op> inline void MRasterWindow::ForEachLine(MRect rect, Op op) {
     if (mAutoFlip && !mChanged) {
         Clear();
     }
-    if (MRect(0, 0, 256, M_RASTER_LINES).Intersects(rect)) {
+    if (OnScreen(rect)) {
         rect = rect.Intersection(MRect(0, 0, 256, M_RASTER_LINES));
         for (int y = rect.top; y < rect.bottom; y++) {
-            op(rect.left, rect.right, y);
+            op(rect.right, rect.left, y);
+        }
+    }
+}
+
+// (AddRect's copy, whose loop tests its entry twice.)
+template <class Op> inline void MRasterWindow::ForEachLineGuarded(MRect rect, Op op) {
+    if (mAutoFlip && !mChanged) {
+        Clear();
+    }
+    if (OnScreen(rect)) {
+        rect = rect.Intersection(MRect(0, 0, 256, M_RASTER_LINES));
+        int right = rect.right;
+        int y = rect.top;
+        if (y < rect.bottom) {
+            for (; y < rect.bottom; y++) {
+                op(right, rect.left, y);
+            }
         }
     }
 }
@@ -190,8 +213,11 @@ template <class Op> inline void MRasterWindow::ForEachLine(MRect rect, Op op) {
 // Adds [left, right) to a line, merged into a span it touches.
 struct AddSpanOp {
     AddSpanOp(MRasterWindow *window) : mWindow(window) {}
-    inline void operator()(int left, int right, int line) {
-        MRasterSpan *spans = &mWindow->mSpans[line * 2];
+    inline void operator()(int right, int left, int line) {
+        if (left >= right) {
+            return;
+        }
+        MRasterSpan *spans = (MRasterSpan *)((u8 *)mWindow->mSpans + line * 16);
         u8 *regs = mWindow->mBack + line * 4;
         if (spans[0].IsEmpty()) {
             spans[0].Set(left, right);
@@ -214,13 +240,15 @@ struct AddSpanOp {
 
 struct SubtractSpanOp {
     SubtractSpanOp(MRasterWindow *window) : mWindow(window) {}
-    void operator()(int left, int right, int line) { mWindow->SubtractSpan(left, right, line); }
+    void operator()(int right, int left, int line) { mWindow->SubtractSpan(left, right, line); }
 
     MRasterWindow *mWindow;
 };
 
+// NONMATCHING: register choice in the inlined span add (the game computes the span pointer in r2, the register
+// pointer in r1 and loads the window once; declaring regs before spans gets that but costs SetCircle).
 void MRasterWindow::AddRect(MRect rect) {
-    ForEachLine(rect, AddSpanOp(this));
+    ForEachLineGuarded(rect, AddSpanOp(this));
 }
 
 void MRasterWindow::SubtractSpan(int left, int right, int line) {
@@ -266,4 +294,71 @@ void MRasterWindow::SubtractSpan(int left, int right, int line) {
 
 void MRasterWindow::SubtractRect(MRect rect) {
     ForEachLine(rect, SubtractSpanOp(this));
+}
+
+// The screen's width, which spans are clipped to.
+static const int sRasterWidth = 256;
+
+// Calls op for the lines of a disc, four at a time (midpoint circle), with each line's clipped right and left edges.
+template <class Op> inline void MRasterWindow::ForEachCircleLine(Op op, MPoint center, int radius) {
+    if (mAutoFlip && !mChanged) {
+        Clear();
+    }
+    if (radius == 0) {
+        return;
+    }
+    MRect rect(center.x - radius, center.y - radius, center.x + radius, center.y + radius);
+    int bottom = center.y + radius;
+    if (!OnScreen(rect)) {
+        return;
+    }
+    int err = radius;
+    int y = radius;
+    int below;
+    int x = 0;
+    // The loop guard is tested once up front; the lower-half line counter starts after it.
+    if (y >= x) {
+        below = center.y;
+        do {
+            int left = std::min(sRasterWidth, std::max(0, center.x - y));
+            int right = std::min(sRasterWidth, std::max(0, center.x + y));
+            int line = center.y - x;
+            if (line >= 0 && line < M_RASTER_LINES) {
+                op(right, left, line);
+            }
+            line = below - 1;
+            if (line >= 0 && line < M_RASTER_LINES) {
+                op(right, left, line);
+            }
+            left = std::min(sRasterWidth, std::max(0, center.x - x));
+            right = std::min(sRasterWidth, std::max(0, center.x + x));
+            line = center.y - y;
+            if (line >= 0 && line < M_RASTER_LINES) {
+                op(right, left, line);
+            }
+            line = bottom - 1;
+            if (line >= 0 && line < M_RASTER_LINES) {
+                op(right, left, line);
+            }
+            err -= 2 * x - 1;
+            if (err < 0) {
+                err += (y - 1) * 2;
+                y--;
+                bottom--;
+            }
+            below++;
+            x++;
+        } while (y >= x);
+    }
+}
+
+// NONMATCHING: stack slots, registers in the inlined span adds, and the literal-0 pool offsets (ipa data layout).
+void MRasterWindow::SetCircle(MPoint center, int radius) {
+    ForEachCircleLine(AddSpanOp(this), center, radius);
+}
+
+// NONMATCHING: only the literal-0 pool offsets differ (the game's ipa .data layout interleaves SetCircle's and
+// SubtractCircle's zeros; dead std::max(0, 0) literals only shift a fixed rank-to-slot order that can't give it).
+void MRasterWindow::SubtractCircle(MPoint center, int radius) {
+    ForEachCircleLine(SubtractSpanOp(this), center, radius);
 }

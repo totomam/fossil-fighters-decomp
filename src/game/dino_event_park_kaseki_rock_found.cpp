@@ -1,5 +1,7 @@
 // DinoEventParkKasekiRockFound.
+#pragma ipa file
 
+#include "game/dino_static_init.h"
 #include "game/dino_event_park_kaseki_rock_found.h"
 #include "m/bg_new_task.h"
 #include "m/call_task.h"
@@ -18,6 +20,13 @@
 // (The game calls dino_resource.cpp's copy.)
 template <> MResource<DinoMessageData>::MResource(std::string path);
 
+// (Emits the message resource's out-of-line constructor here, so it isn't the next function after a caller.)
+#pragma dont_inline on
+void DinoEventKasekiRockFoundMessageAnchor(const std::string &path) {
+    MResource<DinoMessageData> messages(path);
+}
+#pragma dont_inline reset
+
 DinoEventParkKasekiRockFound::~DinoEventParkKasekiRockFound() {
 }
 
@@ -27,7 +36,9 @@ void DinoEventParkKasekiRockFound::Idle() {
 
 // The TU's pooled pointer-to-member constants (see menu.cpp).
 extern "C" struct {
-    u8 unk00[0x18];
+    u8 unk00[0x8];
+    void (DinoEventKasekiRockFound::*StateAsk_08)();
+    u8 unk10[0x18 - 0x10];
     void (DinoEventKasekiRockFound::*StateBattleEnd_18)();
     u8 unk20[0x30 - 0x20];
     void (DinoEventKasekiRockFound::*StateBattle_30)();
@@ -43,7 +54,7 @@ extern "C" struct {
 } data_020bd380;
 extern "C" struct {
     u8 unk00[0x28];
-    void (DinoEventKasekiRockFound::*func_02036bd4_28)();
+    void (DinoEventKasekiRockFound::*StateRival_28)();
     void (DinoEventParkKasekiRockFound::*StateFound_30)();
     void (DinoEventParkKasekiRockFound::*StateStart_38)();
 } data_020bd400;
@@ -59,7 +70,7 @@ void DinoEventKasekiRockFound::StateFound() {
 
 void DinoEventKasekiRockFound::StateFoundEnd() {
     if (mBattle != 0) {
-        mState = data_020bd400.func_02036bd4_28;
+        mState = data_020bd400.StateRival_28;
     } else {
         mState = data_020bd380.StateGet_40;
     }
@@ -71,6 +82,39 @@ void DinoEventKasekiRockFound::StateGet() {
     }
     MTask *exit = MTaskExitTransfer::Create(this);
     GetSerial()->AddTail(new DinoEventKasekiRockGet(mEvent, 0, &mEntry, NULL), exit);
+}
+
+// The battle's rival (its data's chara, when it has one) appears at the rock, walks a tile out of it facing the
+// finder, and the finder turns to the rock; then the rival's message and talk, and the yes/no.
+void DinoEventKasekiRockFound::StateRival() {
+    if (((const u32 *)mBattleData.Get())[11] != 0) {
+        DinoSoundPlaySe(0xCF, 0);
+        MFx32PointAngle(mChara->GetModel()->pos - mPos);
+        MFx32Point rock = mPos;
+        mRival = mEvent->GetField()->GetChara(0);
+        mRival->ResetState();
+        u32 id = ((const u32 *)mBattleData.Get())[11];
+        mRival->GetModel()->id = id;
+        mRival->GetModel()->pos = mPos;
+        mRival->GetModel()->angle = MFx32PointAngle(mChara->GetModel()->pos - rock);
+        mRival->Refresh();
+        mRival->SetCommonMotion(12);
+        mRival->GetModel()->id = 0;
+        mRival->MoveTo(rock - MFx32Point(MFx32::FromRaw(FX_SinCosTable_[(mRival->GetModel()->angle >> 4) * 2 + 1]),
+                                         MFx32::FromRaw(FX_SinCosTable_[(mRival->GetModel()->angle >> 4) * 2])) *
+                                  MFx32(1),
+                       30, 0, TRUE);
+        mSerial.AddTail(new MTimer(30), mChara->CreateAngleToTask(MFx32PointAngle(rock - mChara->GetModel()->pos), 10, 12),
+                        new MTimer(30));
+    } else {
+        mRival = NULL;
+    }
+    mSerial.AddTail(CreateMessageBox(4, data_020bd604));
+    if (((const u32 *)mBattleData.Get())[6] != 0) {
+        mSerial.AddTail(new DinoEventTalkWindow(gCurrentDisplay,
+                                                mEvent->GetTalkText(((const u32 *)mBattleData.Get())[6]), 0, 0));
+    }
+    mState = data_020bd380.StateAsk_08;
 }
 
 void DinoEventKasekiRockFound::StateLeave() {
@@ -111,11 +155,14 @@ void DinoEventKasekiRockFound::StateBattleEnd() {
     mSerial.AddTail(MTaskExitTransfer::Create(this));
 }
 
-// NONMATCHING: the three speed temporaries get their stack slots in another order.
+// The first two motions go through an inline helper: its speed temporaries take the lowest stack slots, below the
+// third motion's.
+static inline MTask *SetMotion(DinoFieldChara *c, u32 m) { return c->CreateSetMotionTask(m, 1, MFx32(1)); }
+
 void DinoEventKasekiRockFound::State020374d4() {
     std::string text(data_020bd604);
-    GetSerial()->AddTail(mChara->CreateSetMotionTask(0x26, 1, MFx32(1)), CreateMessageBox(0x11, text),
-                         mChara->CreateSetMotionTask(0x28, 1, MFx32(1)), mChara->CreateAngleToTask(mAngle, 20, 12),
+    GetSerial()->AddTail(SetMotion(mChara, 0x26), CreateMessageBox(0x11, text),
+                         SetMotion(mChara, 0x28), mChara->CreateAngleToTask(mAngle, 20, 12),
                          new MTimer(30), DinoSoundCreatePlaySeTask(0x3B8, 0), mChara->CreateWaitStopTask(),
                          mChara->CreateSetMotionTask(1, 1, MFx32(1)),
                          MCreateCallTask(mHole, &DinoFieldHole::StartChangeToHole), MTaskExitTransfer::Create(this));
@@ -153,48 +200,20 @@ void DinoEventParkKasekiRockFound::StateStart() {
 
 extern "C" const u32 data_0208b2d8[]; // per rock color: the chara's motion
 
-// NONMATCHING: the task locals' stack slots (the game spills them in a different order).
 void DinoEventParkKasekiRockFound::StateFound() {
-    MTask *camera;
-    MTask *motion;
-    MTask *removeRock;
-    MTask *wait10;
-    MTask *se2;
-    MTask *showManpu;
-    MTask *wait30;
-    MTask *turn;
-    MTask *hideManpu;
-    MTask *wait5;
-    MTask *wait15;
     MTask *get = new DinoEventKasekiRockGet(mEvent, 3, (const DinoBackupEntry *) &mEntry.unk14, &mTaken);
     MTask *se = DinoSoundCreatePlaySeTask(0x69, 0);
     MParallelTaskSet *getting = new MParallelTaskSet(TRUE);
     getting->AddTail(se);
     getting->AddTail(get);
-    wait15 = new MTimer(15);
-    wait5 = new MTimer(5);
-    hideManpu = mChara->CreateHideManpuTask();
-    turn = mChara->CreateAngleToTask(0x4000, 0x14, 0xC);
-    wait30 = new MTimer(30);
-    showManpu = mChara->CreateShowManpuTask(2, MPoint(0, 0));
-    se2 = DinoSoundCreatePlaySeTask(0xD0, 0);
-    wait10 = new MTimer(10);
-    removeRock = MTaskExitTransfer::Create((MTask *) mEvent->GetField()->GetKasekiRock(mIndex));
-    motion = mChara->CreateSetMotionTask(data_0208b2d8[mEntry.color], 0, MFx32(1));
-    camera = new DinoEventExecCamera(mEvent, 0x400, 0x1B53, 0, 0x2B000, 0x3C, 0xC);
-    MSerialTaskSet *serial = &mSerial;
-    serial->AddTail(camera);
-    serial->AddTail(motion);
-    serial->AddTail(removeRock);
-    serial->AddTail(wait10);
-    serial->AddTail(se2);
-    serial->AddTail(showManpu);
-    serial->AddTail(wait30);
-    serial->AddTail(turn);
-    serial->AddTail(hideManpu);
-    serial->AddTail(wait5);
-    serial->AddTail(wait15);
-    serial->AddTail(getting);
+    // (The motion task through a named local: its spill slot goes above the rock index's, as in the game.)
+    MTask *motion;
+    GetSerial()->AddTail(new DinoEventExecCamera(mEvent, 0x400, 0x1B53, 0, 0x2B000, 0x3C, 0xC),
+                         (motion = mChara->CreateSetMotionTask(data_0208b2d8[mEntry.color], 0, MFx32(1)), motion),
+                         MTaskExitTransfer::Create((MTask *) mEvent->GetField()->GetKasekiRock(mIndex)), new MTimer(10),
+                         DinoSoundCreatePlaySeTask(0xD0, 0), mChara->CreateShowManpuTask(2, MPoint(0, 0)), new MTimer(30),
+                         mChara->CreateAngleToTask(0x4000, 0x14, 0xC), mChara->CreateHideManpuTask(), new MTimer(5),
+                         new MTimer(15), getting);
     mState = data_020bd380.StateEnd_70;
 }
 
@@ -215,3 +234,22 @@ void DinoEventParkKasekiRockFound::StateEnd() {
     mEvent->GetField()->SetUnk258(FALSE);
     Exit();
 }
+
+// The file's static initialization (see dino_static_init.h): the common layout header.
+// NONMATCHING: the game schedules the stores differently.
+extern "C" u8 data_020bd480[];
+#pragma always_inline on
+
+static struct DinoEventParkKasekiRockFoundStaticInit {
+    DinoEventParkKasekiRockFoundStaticInit() {
+        DINO_POOL_NV(MPoint, data_020bd400, 0x10) = MPoint(256, 192);
+        DINO_POOL_NV(MRect, data_020bd480, 0x10) = DinoSizeRect(DINO_POOL_NV(MPoint, data_020bd400, 0x10));
+        DINO_POOL_NV(MPoint, data_020bd400, 0x8) = MPoint(36, 28);
+        DINO_POOL_NV(MRect, data_020bd480, 0x20) = DinoSizeRect(DINO_POOL_NV(MPoint, data_020bd400, 0x8));
+        DINO_POOL_NV(MPoint, data_020bd380, 0x20) = MPoint(2, 2);
+        DINO_POOL_NV(MPoint, data_020bd480, 0x30) = MPoint(0, 24);
+        DINO_POOL_NV(MPoint, data_020bd480, 0x38) = MPoint(256, 192);
+        DINO_POOL_NV(MRect, data_020bd480, 0x40) = MRect(0, 0, 256, 24);
+
+    }
+} sDinoEventParkKasekiRockFoundStaticInit;

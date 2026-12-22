@@ -1,8 +1,7 @@
 // MMenuItem, MMenu and the focus transfers.
-// NONMATCHING: Init (where it works out &mSerial); RemoveItem, AddLink and RemoveLink (the game keeps a stored copy of the iterator
-// or of the inner pair that ours optimizes away, as in help.cpp); FindLinkedItem (the game keeps a copy of the range
-// and two zeroed bytes on the stack); FindItemInDirection (the order the rect's words are loaded); the tree's
-// insert_node_at (two stores swapped).
+// NONMATCHING: Init (where it works out &mSerial); FindItemInDirection (the order the rect's words are loaded); the tree's insert_node_at (two stores swapped).
+
+#pragma ipa file
 
 #include "m/menu.h"
 #include "m/lcd.h"
@@ -151,17 +150,18 @@ void MMenu::AddItem(MMenuItem *item) {
     mItems->AddTail(item);
 }
 
+// (The erased iterator is a named copy rebuilt from the node, which the game keeps on the stack.)
 void MMenu::RemoveItem(MMenuItem *item) {
     mItems->Remove(item);
     item->mMenu = NULL;
     // Drop the links to or from the item.
-    MMenuLinks::iterator it = mLinks.begin();
-    while (it != mLinks.end()) {
+restart:
+    for (MMenuLinks::iterator it = mLinks.begin(); it != mLinks.end(); ++it) {
         if (it->first == item || it->second.second == item) {
-            mLinks.erase(it);
-            it = mLinks.begin();
-        } else {
-            ++it;
+            MMenuLinks::iterator e(it.node_);
+            mLinks.erase(e);
+            goto restart;
+
         }
     }
 }
@@ -171,20 +171,27 @@ void MMenu::ClearItems() {
     mLinks.clear();
 }
 
+// (At optimization level 3: the game keeps the inner pair in its own stack slot, as in help.cpp.)
+#pragma optimization_level 3
 void MMenu::AddLink(MMenuItem *from, int dir, MMenuItem *to) {
-    mLinks.insert(MMenuLinks::value_type(from, std::make_pair(dir, to)));
+    std::pair<int, MMenuItem *> p = std::make_pair(dir, to);
+    mLinks.insert(MMenuLinks::value_type(from, p));
 }
+#pragma optimization_level reset
 
 void MMenu::RemoveLink(MMenuItem *from, int dir) {
     for (MMenuLinks::iterator it = mLinks.begin(); it != mLinks.end(); ++it) {
         if (it->first == from && dir == it->second.first) {
-            mLinks.erase(it);
+            MMenuLinks::iterator e(it.node_);
+            mLinks.erase(e);
             return;
+
         }
     }
 }
 
-void MMenu::SetLinkFallback(BOOL fallback) {
+void MMenu::SetLinkFallback
+(BOOL fallback) {
     mLinkFallback = fallback;
 }
 
@@ -324,10 +331,13 @@ MMenuItem *MMenu::FindNearestItem(MPoint pos) {
 
 // The item linked from `from` in the direction (1 right, 2 down, 3 left, 4 up). Without links from it, or when
 // they miss the direction and the menu falls back, the nearest item that way.
+#pragma opt_common_subs off
+#pragma optimization_level 3
 MMenuItem *MMenu::FindLinkedItem(MMenuItem *from, int dir) {
-    std::pair<MMenuLinks::iterator, MMenuLinks::iterator> range = mLinks.equal_range(from);
+    MMenuLinks::const_iterator it;
+    std::pair<MMenuLinks::const_iterator, MMenuLinks::const_iterator> range = mLinks.equal_range(from);
     if (range.first != range.second) {
-        for (MMenuLinks::iterator it = range.first; it != range.second; ++it) {
+        for (it = range.first; it != range.second; ++it) {
             if (dir == it->second.first) {
                 MMenuItem *to = it->second.second;
                 if (to != NULL && to->mEnabled && !to->mNoFocus) {
@@ -342,23 +352,34 @@ MMenuItem *MMenu::FindLinkedItem(MMenuItem *from, int dir) {
     }
     return FindItemInDirection(from->GetFrame(), dir);
 }
+#pragma optimization_level reset
+#pragma opt_common_subs reset
+
+// (Explicitly instantiated here: the game emits the range lookups right after their caller.)
+template std::pair<MMenuLinks::iterator, MMenuLinks::iterator> MMenuLinks::_Tree::equal_range(MMenuItem *const &k);
 
 // The nearest item in the direction: inside the 90 degree wedge from the frame's center that way.
+// (The unused locals only reproduce the game's order of loading the frame's sides.)
 MMenuItem *MMenu::FindItemInDirection(MRect from, int dir) {
+    int x;
+    int y;
     switch (dir) {
     default:
         return NULL;
     case 1: {
+        const int midY = (from.top + from.bottom) >> 1;
         int x = (from.left + from.right) >> 1;
         int y = (from.top + from.bottom) >> 1;
         MMenuHalfPlane planes[3] = {{1, x, 0, y}, {1, x, -1, from.top}, {1, x, 1, from.bottom}};
-        return FindItemInRegion(MPoint(x, y), planes);
+        MPoint center(x, y);
+        return FindItemInRegion(center, planes);
     }
     case 2: {
         int x = (from.left + from.right) >> 1;
         int y = (from.top + from.bottom) >> 1;
         MMenuHalfPlane planes[3] = {{0, x, 1, y}, {-1, from.right, 1, y}, {1, from.left, 1, y}};
-        return FindItemInRegion(MPoint(x, y), planes);
+        MPoint center(x, y);
+        return FindItemInRegion(center, planes);
     }
     case 3: {
         int x = (from.left + from.right) >> 1;
@@ -415,7 +436,6 @@ void MMenu::Idle() {
     (this->*mState)();
 }
 
-// NONMATCHING: the game works out &mSerial after making the tasks.
 void MMenu::Init() {
     if (mInput == NULL) {
         MSingleInputHub *hub = new MSingleInputHub(1);
@@ -438,12 +458,8 @@ void MMenu::Init() {
         deferred->SetUseMutex(TRUE);
         MSerialTaskSet *serial = &mSerial;
         serial->SetUseMutex(TRUE);
-        MTask *run = MTaskRunTransfer::Create(deferred);
-        MTask *start = MCreateBgCallTask(this, data_020c46c4.OnStart_20, 0);
-        MTask *suspend = MTaskSuspendTransfer::Create(&mParallel);
-        serial->AddTail(suspend);
-        serial->AddTail(start);
-        serial->AddTail(run);
+        mSerial.AddTail(MTaskSuspendTransfer::Create(&mParallel), MCreateBgCallTask(this, data_020c46c4.OnStart_20, 0),
+                        MTaskRunTransfer::Create(deferred));
     }
     mState = data_020c46c4.Update_30;
 }

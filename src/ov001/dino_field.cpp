@@ -42,6 +42,9 @@
 #include "m/looper.h"
 #include "m/motion.h"
 #include "game/help.h"
+#include "m/input.h"
+#include "game/dino_field_radar_menu.h"
+#include "game/dino_field_town_map_menu.h"
 #include "game/dino_backup.h"
 #include "game/dino_resource.h"
 
@@ -67,6 +70,145 @@ void DinoField::CreateEffects(MPolygonChar **effects, u32 count, u32 id) {
         mEffectTasks->AddTail(*effects);
         effects++;
     }
+}
+
+// The TU's pooled strings.
+extern "C" struct {
+    u32 unk00;
+    const char *mBlackPath;         // 0x04: "/motion/common/black.bin"
+    const char *mKasekiButtonPath;  // 0x08
+    const char *mMenuButtonPath;    // 0x0C
+    const char *mDefsPath;          // 0x10: "/etc/excavate_defs"
+} data_ov001_02169360;
+// The 3D scene's texture heap.
+extern "C" u8 data_ov001_0216ae68[];
+// The buttons' help texts.
+extern const u32 data_0208adb4, data_0208adb8, data_0208adbc;
+
+// Makes the field: its screens (unless it only holds a saved state), characters, map, camera, radar and town map,
+// the buttons and their help, and what it saves.
+DinoField::DinoField(MScreen **screen, u32 arg1)
+    : MProcess(NULL), mUnk264(FALSE), mUnk2C8((BOOL *)screen), mUnk3C8(arg1) {
+    if (!mUnk3C8) {
+        mDefs = MResource<DinoExcavateDefs>(std::string(data_ov001_02169360.mDefsPath));
+    }
+    GetParallel()->SetUseMutex(TRUE);
+    DinoHelpBase::Disable();
+    if (!arg1) {
+        gLcd->mMain->ResetHooks();
+        if (*mUnk2C8 == NULL) {
+            gLcd->mSub->ResetHooks();
+        }
+        if (*mUnk2C8 == NULL) {
+            gLcd->mSub->Setup(5, 2, 1, 0, 0, 0);
+        }
+        gLcd->mMain->Setup(5, 1, 3, 0, 2, 1);
+        gLcd->VSyncNow();
+        gLcd->mMain->mBg->SetBg0Reserved(1);
+        gLcd->mMain->SetBackdrop(0x8000);
+        gLcd->mMain->mObj->Show();
+        if (*mUnk2C8 == NULL) {
+            gLcd->mSub->SetBackdrop(0x8000);
+            gLcd->mSub->mObj->Show();
+        }
+        gLcd->SetBottomDisplay(gLcd->mMain);
+        SetDisplay(gCurrentDisplay = gLcd->GetTopDisplay());
+    }
+    mFadeTasks = new MParallelTaskSet;
+    mParallel.AddTail(mFadeTasks);
+    mUnk230 = (u32) new MSingleInputHub(1);
+    ((MInputHub *)mUnk230)->EnableTouch();
+    mUnk234 = (u32)((MInputHub *)mUnk230)->GetInput(0);
+    mParallel.AddTail((MTask *)mUnk230);
+    mKasekiRockTasks = new MParallelTaskSet;
+    mUnk370 = new MParallelTaskSet;
+    mEffectTasks = new MParallelTaskSet;
+    mUnk24C[0] = (u32) new MParallelTaskSet;
+    mParallel.AddTail((MTask *)mUnk24C[0]);
+    ((MTaskSet *)mUnk24C[0])->AddTail(mUnk370, mEffectTasks, mKasekiRockTasks);
+    MI_CpuFill8(&mSteps[0], 0, 0x18);
+    MI_CpuFill8(&mSteps[1], 0, 0x18);
+    MI_CpuFill8(&mSteps[2], 0, 0x20);
+    mUnk378 = 0;
+    mUnk37C = 1;
+    MI_CpuFill8(mLoad, 0, sizeof(mLoad));
+    mLoadAverage = 0;
+    mLoadIndex = 0;
+    mHoles = new MParallelTaskSet;
+    mParallel.AddTail(mHoles);
+    mRockHoles = new MParallelTaskSet;
+    mParallel.AddTail(mRockHoles);
+    if (!arg1) {
+        mScene = new M3DScene((u32)data_ov001_0216ae68, 0x2E630);
+        mScene->mUnk14 = 1;
+        mScene->mUnk18 = 0x12C000;
+        mScene->mM3d->mBgCntBits.priority = 3;
+        mParallel.AddTail(mScene);
+    } else {
+        mScene = NULL;
+    }
+    for (u32 i = 0; i < 100; i++) {
+        mCharas[i] = new DinoFieldChara(this, mScene);
+        Add(mCharas[i]);
+        ((MTaskSet *)mUnk24C[0])->AddTail(mCharas[i]);
+    }
+    mMap = new DinoFieldMap(mScene);
+    Add(mMap);
+    ((MTaskSet *)mUnk24C[0])->AddTail(mMap);
+    mCamera = new DinoFieldCamera(this, (u32)mScene);
+    Add(mCamera);
+    ((MTaskSet *)mUnk24C[0])->AddTail(mCamera);
+    if (*mUnk2C8 != NULL) {
+        mCamera->SetUnk15C(TRUE);
+    }
+    mRadar = new DinoFieldRadarManager(this);
+    mCamera->AddHook(mRadar);
+    ((MTaskSet *)mUnk24C[0])->AddTail(mRadar);
+    mTownMap = new DinoFieldTownMapManager(this);
+    mCamera->AddHook(mTownMap);
+    ((MTaskSet *)mUnk24C[0])->AddTail(mTownMap);
+    mUnk258 = TRUE;
+    mFrames = 0;
+    Add(&mUnk258, 1);
+    mUnk238 = -1;
+    Add((s32 *)&mUnk238, 1);
+    if (!arg1) {
+        mOam = new MSmartOam(gLcd->mMain, 30, 0, 1);
+        mOam->SetUnk1C(7);
+        mParallel.AddTail(mOam);
+        mUnk2C4 = new DinoHelpDummyItem(gLcd->mMain, MRect(0, 0, 256, 192),
+                                        std::string(gDinoResource->GetText(data_0208adbc)));
+        mUnk2B4 = new MMotion(std::string(data_ov001_02169360.mMenuButtonPath), mOam, 0, 1);
+        mUnk2B4->SetPosition(128, 96);
+        mUnk2B4->Show();
+        mUnk2B4->SetPriority(2);
+        ((MTaskSet *)mUnk24C[0])->AddTail(mUnk2B4);
+        mUnk2B8 = new DinoHelpDummyItem(gLcd->mMain, MRect(224, 160, 256, 192),
+                                        std::string(gDinoResource->GetText(data_0208adb8)));
+        mUnk2BC = new MMotion(std::string(data_ov001_02169360.mKasekiButtonPath), mOam, 0, 1);
+        mUnk2BC->SetPosition(128, 96);
+        mUnk2BC->Show();
+        mUnk2BC->SetPriority(2);
+        ((MTaskSet *)mUnk24C[0])->AddTail(mUnk2BC);
+        mUnk2C0 = new DinoHelpDummyItem(gLcd->mMain, MRect(0, 160, 32, 192),
+                                        std::string(gDinoResource->GetText(data_0208adb4)));
+    }
+    mBgmScene = 0;
+    mBgm = 0;
+    mBgmChanging = FALSE;
+    Add((s32 *)&mBgmScene, 1);
+    Add((s32 *)&mBgm, 1);
+    Add((s32 *)&mBgmChanging, 1);
+    MI_CpuFill8(&mQuake, 0, 0x14);
+    Add(&mQuake, 0x14);
+    mMoney = NULL;
+    mDonate = NULL;
+    Close();
+    mLowerPict = mUpperPict = NULL;
+    mLowerPictId = mUpperPictId = 0;
+    mPictTasks = new MSerialTaskSet;
+    mPictTasks->SetUseMutex(TRUE);
+    mParallel.AddTail(mPictTasks);
 }
 
 #pragma auto_inline off
@@ -194,7 +336,8 @@ DinoFieldChara *DinoField::GetChara(u32 id) {
 }
 
 // (The game calls even the inline MFx32 operators here, and keeps their copies after this function.)
-// NONMATCHING: the logic is the game's, but not the temporaries' stack slots or the skip test's branches.
+// NONMATCHING: 99.995%, the game's call to MFx32Point's implicit copy constructor resolves to its in-file copy, ours to a
+// separate (weak) one.
 #pragma dont_inline on
 
 MFx32Point DinoField::ResolveMove(DinoFieldChara *chara, MFx32Point move) {
@@ -206,9 +349,19 @@ MFx32Point DinoField::ResolveMove(DinoFieldChara *chara, MFx32Point move) {
     }
     for (u32 i = 0; i < 100; i++) {
         DinoFieldChara *other = mCharas[i];
-        if (other->GetModel()->id == 0 || other == chara || other->GetHeight() == MFx32(0) ||
-            (focus == chara->GetModel()->id && other->GetTask()->unk4 == 1) ||
-            (focus == other->GetModel()->id && chara->GetTask()->unk4 == 1)) {
+        if (other->GetModel()->id == 0) {
+            continue;
+        }
+        if (other == chara) {
+            continue;
+        }
+        if (other->GetHeight() == MFx32(0)) {
+            continue;
+        }
+        if (focus == chara->GetModel()->id && other->GetTask()->unk4 == 1) {
+            continue;
+        }
+        if (focus == other->GetModel()->id && chara->GetTask()->unk4 == 1) {
             continue;
         }
         if (other->GetUnk2C() == 0) {
@@ -219,7 +372,7 @@ MFx32Point DinoField::ResolveMove(DinoFieldChara *chara, MFx32Point move) {
                 result += d / len * (r - len);
             }
         } else {
-            MFx32Circle circle(result.x, result.y, chara->GetHeight());
+            MFx32Circle circle(result, chara->GetHeight());
             MFx32Rect rect = other->GetRect30() + other->GetModel()->pos;
             if (circle.Overlaps(rect)) {
                 result += rect.PushOut(circle);
@@ -795,7 +948,11 @@ static inline const char *GetPictName(const DinoExcavateDefs *defs, u32 pict) {
 
 // Loads the picture over the old one (still hidden, below it), then shows it and cross-fades it in, and frees the old
 // one.
-// NONMATCHING: stack slots only (the game puts the priority transfer below the path temporary's destroy flag).
+// (The blend is loaded before the cross fade's arguments.)
+static inline MBlend *DinoFieldBlendOf(MDisplay *display) {
+    return display->mBlend;
+}
+
 void DinoField::LoadFadeInPict(MDisplay *display, MView *old, MExtAffinePicture **pict, u32 id, MPoint pos, u32 frames,
                                long unk) {
     MResource<DinoExcavateDefs> defs = gDinoResource->GetExcavateDefs();
@@ -803,12 +960,9 @@ void DinoField::LoadFadeInPict(MDisplay *display, MView *old, MExtAffinePicture 
     (*pict)->SetPosition(pos);
     (*pict)->SetPriority(1);
     mParallel.AddTail(*pict);
-    MTask *priority = (*pict)->CreatePriorityTransfer(2);
-    MBlend *blend = display->mBlend;
-    MTask *fade = blend->CreateCrossFadeInTask((*pict)->GetPlaneMask(), frames, unk);
-    MTask *show = (*pict)->CreateShowTransfer();
-    MTask *timer = new MTimer(1);
-    mPictTasks->AddTail(timer, show, fade, priority);
+    mPictTasks->AddTail(new MTimer(1), (*pict)->CreateShowTransfer(),
+                        DinoFieldBlendOf(display)->CreateCrossFadeInTask((*pict)->GetPlaneMask(), frames, unk),
+                        (*pict)->CreatePriorityTransfer(2));
     if (old) {
         mPictTasks->AddTail(MTaskExitTransfer::Create(old));
     }
@@ -868,22 +1022,17 @@ void DinoField::FadeOutPict(MDisplay *display, MExtAffinePicture **pict, u32 fra
 
 // Loads the picture over the old one, off the screen (0 left, 1 up, 2 right, 3 down of pos), then slides it in and frees
 // the old one.
-// NONMATCHING: sDirs' offset in the TU's data (like SlideOutPict's), r4/r5 swapped, and LoadFadeInPict's stack slots.
+// NONMATCHING: sDirs' offset in the TU's data (like SlideOutPict's).
 void DinoField::LoadSlideInPict(MDisplay *display, MView *old, MExtAffinePicture **pict, u32 id, MPoint pos, u32 dir,
                                 u32 frames, long ease) {
     static const MPoint sDirs[4] = {MPoint(256, 0), MPoint(0, 192), MPoint(-256, 0), MPoint(0, -192)};
     MResource<DinoExcavateDefs> defs = gDinoResource->GetExcavateDefs();
     *pict = new MExtAffinePicture(display, std::string("/image/") + GetPictName(defs.Get(), id), TRUE, false);
-    int x = pos.x + sDirs[dir].x;
-    int y = pos.y + sDirs[dir].y;
-    (*pict)->SetPosition(MPoint(x, y));
+    (*pict)->SetPosition(pos + sDirs[dir]);
     (*pict)->SetPriority(1);
     mParallel.AddTail(*pict);
-    MTask *priority = (*pict)->CreatePriorityTransfer(2);
-    MTask *slide = (*pict)->CreateCoordAnime(MPoint(x, y), pos, frames, ease);
-    MTask *show = (*pict)->CreateShowTransfer();
-    MTask *timer = new MTimer(1);
-    mPictTasks->AddTail(timer, show, slide, priority);
+    mPictTasks->AddTail(new MTimer(1), (*pict)->CreateShowTransfer(), (*pict)->CreateCoordAnime(pos + sDirs[dir], pos, frames, ease),
+                        (*pict)->CreatePriorityTransfer(2));
     if (old) {
         mPictTasks->AddTail(MTaskExitTransfer::Create(old));
     }
@@ -946,18 +1095,22 @@ void DinoField::SlideOutPict(MDisplay *display, MExtAffinePicture **pict, u32 di
 // NONMATCHING: the scale points' build order and a cached ease (like ZoomOutPict), and LoadFadeInPict's stack slots.
 void DinoField::LoadZoomInPict(MDisplay *display, MView *old, MExtAffinePicture **pict, u32 id, MPoint pos, MFx32 scale,
                                u32 frames, long ease) {
+    MParallelTaskSet *both;
     MResource<DinoExcavateDefs> defs = gDinoResource->GetExcavateDefs();
     *pict = new MExtAffinePicture(display, std::string("/image/") + GetPictName(defs.Get(), id), TRUE, false);
     (*pict)->SetPosition(pos);
     (*pict)->GetScreen()->SetCenter(128, 96);
     (*pict)->SetPriority(1);
+    MFx32 perm24;
+    MTask *fade;
+    int perm853;
     mParallel.AddTail(*pict);
     MTask *priority = (*pict)->CreatePriorityTransfer(2);
     MTask *zoom = (*pict)->GetScreen()->CreateScaleAnime(MFx32Point(scale, scale), MFx32Point(MFx32(1), MFx32(1)),
                                                          frames, ease);
     MBlend *blend = display->mBlend;
-    MTask *fade = blend->CreateCrossFadeInTask((*pict)->GetPlaneMask(), frames, ease);
-    MParallelTaskSet *both = new MParallelTaskSet(TRUE);
+        fade = blend->CreateCrossFadeInTask((*pict)->GetPlaneMask(), frames, (u32) ease);
+        both = new MParallelTaskSet(TRUE);
     both->AddTail(fade);
     both->AddTail(zoom);
     MTask *show = (*pict)->CreateShowTransfer();
@@ -1007,18 +1160,25 @@ extern "C" struct {
 // Cross-fades the picture out while scaling it from 1 to scale, then frees it and resets the background mode.
 // NONMATCHING: the stack layout of the scale points (and a cached ease).
 void DinoField::ZoomOutPict(MDisplay *display, MExtAffinePicture **pict, MFx32 scale, u32 frames, long ease) {
+    MTask *reset;
+    MBlend *blend;
+    MTask *exit;
+    MTask *clear;
     if (*pict == NULL) {
         return;
+    clear = display->mBlend->CreateClearTransfer();
     }
-    MTask *reset = MCreateCallTask(display->mBg, data_ov001_02169374.SetMode_00, (bg_mode)0);
-    MTask *timer = new MTimer(1);
-    MTask *clear = display->mBlend->CreateClearTransfer();
-    MTask *exit = MTaskExitTransfer::Create(*pict);
+    MTask *fade;
+    MTask *timer;
+    reset = MCreateCallTask(display->mBg, data_ov001_02169374.SetMode_00, (bg_mode)0);
+    timer = new MTimer(1);
+    exit = MTaskExitTransfer::Create(*pict);
     MTask *zoom = (*pict)->GetScreen()->CreateScaleAnime(MFx32Point(MFx32(1), MFx32(1)), MFx32Point(scale, scale),
                                                          frames, ease);
-    MBlend *blend = display->mBlend;
-    MTask *fade = blend->CreateCrossFadeOutTask((*pict)->GetPlaneMask(), frames, ease);
-    MParallelTaskSet *both = new MParallelTaskSet(TRUE);
+    blend = display->mBlend;
+    MParallelTaskSet *both;
+    fade = blend->CreateCrossFadeOutTask((*pict)->GetPlaneMask(), frames, ease);
+    both = new MParallelTaskSet(TRUE);
     both->AddTail(fade);
     both->AddTail(zoom);
     mPictTasks->AddTail(both, exit, clear, timer, reset);
@@ -1296,6 +1456,12 @@ void DinoField::Read(const void *buf) {
     panel->SetMode(gDinoBackup->GetUnk180(), 0);
 }
 
+void DinoField::HideUnk2B4() {
+    mUnk2B4->Hide();
+    mUnk2BC->Hide();
+    mCamera->mNamePanel->SetMode(0, 1);
+}
+
 void DinoField::CreateKasekiRocks() {
     MResource<DinoExcavateDefs> defs = gDinoResource->GetExcavateDefs();
     mKasekiRockTasks->Clear();
@@ -1312,12 +1478,6 @@ void DinoField::CreateKasekiRocks() {
             mKasekiRocks[i] = NULL;
         }
     }
-}
-
-void DinoField::HideUnk2B4() {
-    mUnk2B4->Hide();
-    mUnk2BC->Hide();
-    mCamera->mNamePanel->SetMode(0, 1);
 }
 
 // Each frame: measures the CPU load, shakes the screen while quaking, then (from the second frame) starts the
@@ -1399,16 +1559,19 @@ void DinoField::Idle() {
     }
 }
 
-// NONMATCHING (and WalkOnLand1): the game keeps the run test even with run 0 (movs r2, #0; bne).
-void DinoField::WalkOnLand0(u32 dir) {
-    if (mMap->GetMapData()[0x68] == 0) {
-        Walk(dir, 0, &mSteps[0], 3, 10, 6, 5, 1);
+// NONMATCHING (and WalkOnLand1): the run argument is the tested water byte (the game's run test reuses the
+// byte's compare flags), but the game re-materializes it as `movs r2, #0` where ours keeps the loaded register.
+void DinoField::WalkOnLand0(u32 dir, u32 run) {
+    u8 water = mMap->GetMapData()[0x68];
+    if (water == 0) {
+        Walk(dir, water, &mSteps[0], 3, 10, 6, 5, 1);
     }
 }
 
-void DinoField::WalkOnLand1(u32 dir) {
-    if (mMap->GetMapData()[0x68] == 0) {
-        Walk(dir, 0, &mSteps[1], 3, 7, 6, 3, 2);
+void DinoField::WalkOnLand1(u32 dir, u32 run) {
+    u8 water = mMap->GetMapData()[0x68];
+    if (water == 0) {
+        Walk(dir, water, &mSteps[1], 3, 7, 6, 3, 2);
     }
 }
 
@@ -1504,38 +1667,43 @@ DinoFieldHole *DinoField::CreateHole(MFx32Point pos) {
     return hole;
 }
 
-void DinoField::CreateRockHole(MFx32Point pos, u32 arg) {
+void DinoField::CreateRockHole(MFx32Point pos, long arg) {
     mRockHoles->AddTail(new DinoFieldHole(this, (u32)mScene, pos, arg, 0));
 }
 
+// The square of the point's distance from the origin.
+static inline MFx32 SquareSum(const MFx32Point &d) {
+    return d.x * d.x + d.y * d.y;
+}
+
 // Whether a is within the square root of range of b.
-static inline bool IsWithin(MFx32Point a, MFx32Point b, MFx32 range) {
-    MFx32Point d = a - b;
-    return d.x * d.x + d.y * d.y <= range;
+static inline bool IsWithin(const MFx32Point &a, const MFx32Point &b, MFx32 range) {
+    return SquareSum(a - b) <= range;
 }
 
-static inline bool IsNearHole(DinoFieldHole *hole, MFx32Point pos) {
-    bool near = false;
-    if (hole->GetUnk110()) {
-        MFx32 range;
-        range.v = 0x2400;
-        if (IsWithin(hole->GetPos(), pos, range)) {
-            near = true;
-        }
-    }
-    return near;
-}
-
-// NONMATCHING: stack slots of the point temporaries only.
+#pragma opt_loop_invariants off
+// NONMATCHING: 91%, the game hoists the hole position's address and both halves of pos (opt_loop_invariants
+// off keeps the loop's iteration carries; the remaining gap is the diff rows 11-13/21-23 hoists)
 DinoFieldHole *DinoField::FindRockHole(MFx32Point pos) {
+    bool near = false;
     for (DinoFieldHole *hole = (DinoFieldHole *)mRockHoles->mHead; hole != NULL;
          hole = (DinoFieldHole *)hole->mNext) {
-        if (IsNearHole(hole, pos)) {
+        near = false;
+        if (hole->GetUnk110()) {
+            MFx32 range;
+            range.v = 0x2400;
+            MFx32Point at = hole->GetPos();
+            if (IsWithin(at, pos, range)) {
+                near = true;
+            }
+        }
+        if (near) {
             return hole;
         }
     }
     return NULL;
 }
+#pragma opt_loop_invariants reset
 
 MTask *DinoField::CreatePictWaitTask() {
     return MTaskSetWaitEmptyTask::Create(mPictTasks);
@@ -1597,7 +1765,9 @@ void DinoField::Step(u32 dir, DinoFieldStep *step, int a, int frames, int c) {
         anm->mUnk11B = TRUE;
     }
     int angle = (u16) (0x4000 - chara->GetModel()->angle);
-    e->SetRotation(0, angle * 360 / 16, 0);
+    e->mRot.y = angle * 360 / 16;
+    e->mRot.x = 0;
+    e->mRot.z = 0;
     for (MAnmModelBase *anm = (MAnmModelBase *) e->mParallel.mHead; anm != NULL; anm = (MAnmModelBase *) anm->mNext) {
         anm->mRotRef = &e->mRot;
         anm->mUnk11B = TRUE;
@@ -1633,16 +1803,82 @@ extern "C" MProcess *func_ov001_02159d3c(DinoField *field) {
     return new DinoFieldCaptureFadeInTask(field);
 }
 
-// The TU's pooled strings.
+
+// The TU's pooled pointer-to-member constants.
 extern "C" struct {
-    u32 unk00;
-    const char *mBlackPath;     // 0x04: "/motion/common/black.bin"
-} data_ov001_02169360;
+    void (DinoFieldCaptureFadeInTask::*LoadField_00)();
+} data_ov001_021693bc;
+
+// Brings the field back: the capture left on the top screen moves to the bottom screen and shrinks away while the field
+// reloads in the background, then the top screen fades in from black.
+void DinoFieldCaptureFadeInTask::Idle() {
+    switch (mUnk7C++) {
+    case 0: {
+        mField->Suspend();
+        mTasks = new MSerialTaskSet;
+        mParallel.AddTail(mTasks);
+        mTopBitmap = *(MDirectBitmap **) mField->mUnk2C8;
+        *(MDirectBitmap **) mField->mUnk2C8 = NULL;
+        gLcd->GetBottomDisplay()->mBright->Reset();
+        gLcd->GetBottomDisplay()->mBg->SetMode(3);
+        mBitmap = gLcd->GetBottomDisplay()->mBg->CreateDirectBitmap(1, 1);
+        mBitmap->SetCenter(MPoint(128, 96));
+        mBitmap->Show();
+        MIi_CpuCopyFast((void *) mTopBitmap->mBase, (void *) mBitmap->mBase, 0x18000);
+        MIi_CpuClearFast(0, (void *) (mBitmap->mBase + 0x18000), 0x8000);
+        MSmartOam *oam = new MSmartOam(gLcd->GetBottomDisplay(), 4, 0, 1);
+        MMotion *black = (mBlack = new MMotion(std::string(data_ov001_02169360.mBlackPath), oam, 0, 1));
+        black->Play(1, 0);
+        black->SetPosition(128, 96);
+        black->SetPriority(1);
+        black->Show();
+        GetParallel()->AddTail(black, oam);
+        mSerial.AddTail(new MTimer(1), (new MParallelTaskSet(TRUE))
+                                           ->Add(new MTimer(60))
+                                           ->Add(MCreateBgCallTask(this, data_ov001_021693bc.LoadField_00, 1)));
+        mTasks->AddTail((new MParallelTaskSet(TRUE))
+                            ->Add(mTopBitmap->CreateOffsetAnime(MPoint(0, 0), MPoint(0, -256), 60, 12))
+                            ->Add(mBitmap->CreateOffsetAnime(MPoint(0, 256), MPoint(0, 0), 60, 12))
+                            ->Add(mBitmap->CreateScaleAnime(
+                                MFx32Point(MFx32::FromRaw(0x1333), MFx32::FromRaw(0x1333)),
+                                MFx32Point(MFx32::FromRaw(0xB33), MFx32::FromRaw(0xB33)), 300, 0)));
+        return;
+    }
+    case 1: {
+        gLcd->GetTopDisplay()->mBg->DeleteDirectBitmap(mTopBitmap);
+        gLcd->GetTopDisplay()->ResetHooks();
+        gLcd->GetTopDisplay()->Setup(5, 2, 1, 0, 0, 0);
+        gLcd->GetTopDisplay()->SetBackdrop(0x8000);
+        gLcd->GetTopDisplay()->mObj->Show();
+        mField->Run();
+        mField->GetCamera()->SetUnk15C(0);
+        mField->GetCamera()->NotifyHooks1();
+        gLcd->GetBottomDisplay()->mBlend->Reset();
+        gLcd->GetBottomDisplay()->mBlend->SetMode(1);
+        int plane = 1 << mBitmap->mBg;
+        MBlend *blend = gLcd->GetBottomDisplay()->mBlend;
+        blend->SetTarget1(plane);
+        gLcd->GetBottomDisplay()->mBlend->SetTarget2(0x3F);
+        mBlack->Hide();
+        mSerial.AddTail(mField->mScene->CreateWaitTransferCompleteTask(),
+                        (new MParallelTaskSet(TRUE))
+                            ->Add(gLcd->GetTopDisplay()->mBright->CreateFadeInFromBlack(10, 0))
+                            ->Add(gLcd->GetBottomDisplay()->mBlend->CreateAlphaRatioAnime(16, 0, 16, 16, 10, 0)),
+                        MTaskSetMakeEmptyTask::Create(mTasks));
+        return;
+    }
+    case 2:
+        gLcd->GetBottomDisplay()->mBlend->Reset();
+        gLcd->GetBottomDisplay()->mBg->DeleteDirectBitmap(mBitmap);
+        gLcd->GetBottomDisplay()->mBg->SetMode(0);
+        Exit();
+        return;
+    }
+}
 
 // Captures the bottom screen, fades it into the top one, then closes a circle on the bottom screen and removes the
 // field's sprites.
-// NONMATCHING: the game works out the blend target (1 << bg) before fetching the bottom display, and keeps the
-// smart OAM in r6 (ours r7).
+// NONMATCHING: 99.4, the game keeps the smart OAM in r6 (ours r7) and tests it again after new.
 void DinoFieldCaptureFadeOutTask::Idle() {
     switch (mStep++) {
     case 0:
@@ -1669,7 +1905,9 @@ void DinoFieldCaptureFadeOutTask::Idle() {
         mBitmap->Show();
         gLcd->GetBottomDisplay()->mBlend->Reset();
         gLcd->GetBottomDisplay()->mBlend->SetMode(1);
-        gLcd->GetBottomDisplay()->mBlend->SetTarget1(1 << mBitmap->mBg);
+        int plane = 1 << mBitmap->mBg;
+        MBlend *blend = gLcd->GetBottomDisplay()->mBlend;
+        blend->SetTarget1(plane);
         gLcd->GetBottomDisplay()->mBlend->SetTarget2(0x3F);
         mSerial.AddTail((new MParallelTaskSet(TRUE))
                             ->Add(gLcd->GetTopDisplay()->mBright->CreateFadeOutToBlack(10, 0))

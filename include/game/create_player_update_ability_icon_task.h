@@ -3,6 +3,7 @@
 
 #include "m/fx32.h"
 #include "game/dino_battle_creature_def.h"
+#include "game/dino_backup.h"
 
 #include <vector>
 #include "m/menu_item.h"
@@ -77,6 +78,16 @@ template <> struct is_trivial<DinoBattlePlayerEvent> {
 };
 }
 
+// An entry of the KP defs (/etc/btl_kp_defs): a player level's kaseki points.
+struct DinoBattleKpLevel {
+    u32 level;              // 0x00: the lowest player level it's for
+    int startPoints;        // 0x04
+    u32 maxPoints;          // 0x08
+    u32 turnPoints;         // 0x0C: gained each turn
+    u32 kasekiPoint;        // 0x10
+    u32 firstTurnPoints;    // 0x14: gained on the first turn instead
+};
+
 class DinoBattleModelPlayer : public MProcess, public MMessageObserver {
 public:
     DinoBattleModelPlayer(u32 side, u32 unkB4);
@@ -137,6 +148,9 @@ public:
     MTask *CreateMotionEffectTask(u32 a, u32 b, u32 c, u32 d, u32 e);
     MTask *CreateAbilityTask(u32 a, u32 b, u32 c);
     MTask *CreateLcdFadeTask(BOOL clearIcons);
+    // The attacker's attack on the target: the damage, the recoil, and the view's request to show it.
+    MTask *CreateAttackTask(DinoBattleModelCreature *attacker, DinoBattleModelCreature *target, u32 attack, u8 special,
+                            int unk, u8 fade);
     DinoBattleModelCreature *GetCreatureInSlot(int slot);
     void ClearEvents();
     void AddAbilitySequence(MTaskSet *set, u32 a, u32 b, u32 attacker, std::vector<void *> &targets, u8 recolor);
@@ -163,18 +177,20 @@ public:
     u8 mUnk12C;                         // 0x12C
     u8 mUnk12D;                         // 0x12D
     u8 unk12E[2];
-    u32 mUnk130[7];                     // 0x130
-    u32 mUnk14C;                        // 0x14C
-    u32 unk150;
-    u32 mKasekiPoint;                   // 0x154
-    u32 unk158;
+    u32 mUnk130[4];                     // 0x130: the creatures' ids, by slot
+    MMessageObserver *mReply;           // 0x140: gets the current ability's result
+    DinoBattleKpLevel mKpLevel;         // 0x144: from /etc/btl_kp_defs, by the player's level
     u8 mUnk15C;                         // 0x15C
-    u32 unk160;
+    int mSacrificedLife;                // 0x160: the life a sacrifice (attack kinds 6, 11) took
 };
 
 
+// (The body's parts and its last word are separate members: the game copies the parts as one block and the
+// last word on its own.)
 struct DinoBattleCreatureStats {
-    u32 v[6];
+    u32 state;                      // 0x00: a DinoCreatureState
+    DinoCreaturePart parts[4];      // 0x04: a DinoCreatureBody
+    u32 unk14;                      // 0x14
 };
 
 // A creature's status effects.
@@ -269,6 +285,11 @@ public:
 
     class AddLifePointTask : public MTask {
     public:
+        AddLifePointTask(DinoBattleModelCreature *creature, int amount, u8 effect) {
+            mUnk10 = (u32)creature;
+            mUnk14 = amount;
+            mUnk18 = effect;
+        }
         virtual ~AddLifePointTask();
         virtual void Execute();
 
@@ -309,6 +330,10 @@ public:
 
 class ModelCretureAddLifeTask : public MTask {
 public:
+    ModelCretureAddLifeTask(DinoBattleModelCreature *creature, int amount) {
+        mUnk10 = (u32)creature;
+        mUnk14 = amount;
+    }
     virtual ~ModelCretureAddLifeTask();
     virtual void Execute();
 
@@ -318,6 +343,9 @@ public:
 
 class ResetStatusEffectSleepTask : public MTask {
 public:
+    ResetStatusEffectSleepTask(DinoBattleModelCreature *creature) {
+        mUnk10 = (u32)creature;
+    }
     virtual ~ResetStatusEffectSleepTask();
     virtual void Execute();
 
@@ -326,6 +354,11 @@ public:
 
 class AddLifePointTask : public MTask {
 public:
+    AddLifePointTask(DinoBattleModelCreature *creature, int amount, u8 effect) {
+        mUnk10 = (u32)creature;
+        mUnk14 = amount;
+        mUnk18 = effect;
+    }
     virtual ~AddLifePointTask();
     virtual void Execute();
 
@@ -336,8 +369,19 @@ public:
 
 class ExecSpecialAttackTask : public MProcess {
 public:
+    ExecSpecialAttackTask(void *target, DinoBattleModelCreature *user, u32 kind, s32 value) : MProcess(NULL) {
+        mTarget = target;
+        mUser = user;
+        mKind = kind;
+        mValue = value;
+    }
     virtual ~ExecSpecialAttackTask();
     virtual void Idle();
+
+    void *mTarget;                      // 0x74: the creature, or for kinds 10-12 the player
+    DinoBattleModelCreature *mUser;     // 0x78: the creature using it (kinds 11-12)
+    u32 mKind;                          // 0x7C
+    s32 mValue;                         // 0x80
 };
 
 class SendModelCreatureAbilityResultTask : public MTask {
@@ -355,6 +399,10 @@ public:
 
 class SetLifePointTask : public MTask {
 public:
+    SetLifePointTask(DinoBattleModelCreature *creature, u32 life) {
+        mUnk10 = (u32)creature;
+        mUnk14 = life;
+    }
     virtual ~SetLifePointTask();
     virtual void Execute();
 
@@ -420,6 +468,10 @@ public:
 
 class ExecCreatureEndTask : public MProcess {
 public:
+    ExecCreatureEndTask(void *player, u32 creature) : MProcess(NULL) {
+        mUnk74 = (u32)player;
+        mUnk78 = creature;
+    }
     virtual ~ExecCreatureEndTask();
     virtual void Idle();
 

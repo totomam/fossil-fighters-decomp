@@ -40,6 +40,11 @@
 #include "m/picture.h"
 #include "m/indicator.h"
 #include "m/display.h"
+#include "m/3d_scene.h"
+#include "m/3d.h"
+#include "m/anm_model.h"
+#include "m/3d_model.h"
+#include "m/file.h"
 
 #pragma auto_inline off
 DinoUiStatusMenu::DinoUiStatusMenu(int *choice, DinoTeam *team, DinoTeam *team2)
@@ -134,7 +139,8 @@ extern DinoUiStatusLayout data_ov006_02190e9c;
 struct DinoUiStatusLayout2 {
     u8 unk00[0x8];
     const char *okPath;         // 0x08
-    u8 unk0C[0x14 - 0xC];
+    const char *bodyPathFormat; // 0x0C: the player's body model
+    const char *headPathFormat; // 0x10: and head model
     const char *backPath;       // 0x14
     const char *rankPath;       // 0x18
     u8 unk1C[0x2C - 0x1C];
@@ -157,7 +163,6 @@ extern const u32 data_0208a884, data_0208a888, data_0208a88c, data_0208a890, dat
     data_0208a89c, data_0208a8a0, data_0208a8a4, data_0208a8a8, data_0208a8ac, data_0208a8b0, data_0208a8b4,
     data_0208a8b8, data_0208a968, data_0208aa4c;
 extern const int data_02089a10, data_02089a24, data_02089a28, data_02089a38, data_02089a3c, data_02089a40;
-extern "C" void func_ov006_02174478(DinoUiStatusMenu *menu);
 void DinoGetBattleKP(u32 rank, u32 *a, u32 *b);
 
 inline DinoUiStatusBackButton::DinoUiStatusBackButton(DinoUiStatusMenu *owner)
@@ -299,7 +304,7 @@ void DinoUiStatusMenu::OnStart() {
     mTech = new DinoUiPartsTeamTech(data_ov006_02190f68);
     mParallel.AddTail(mTech);
     mTech->Hide();
-    func_ov006_02174478(this);
+    CreatePlayerModel();
     FocusItem(mTabItems[0]);
     mTabItems[1]->SetKeys(0x400);
     mTabItems[2]->SetKeys(0x800);
@@ -608,6 +613,86 @@ void DinoUiStatusMenu::LinkMembers() {
 extern const int data_02089a20; // fade frames
 extern const int data_02089a88;
 
+// The player's character data (as DinoField reads it).
+struct DinoStatusCharaData {
+    u32 unk00;
+    u32 bodyModelCount; // 0x04
+    u32 bodyModelNames; // 0x08: offset of the offsets of their names
+    u32 headModelCount; // 0x0C
+    u32 headModelNames; // 0x10
+};
+
+// The 3D scene's heap (in ov003's memory), the body's rotation and the joint the head goes on.
+extern "C" u8 data_ov003_021624cc[];
+extern "C" const VecFx32 data_ov006_02190040;
+extern "C" const char data_ov006_021913cc[];
+
+// The player's model in the corner: the body, then the head (or the head mask worn) on its head joint.
+void DinoUiStatusMenu::CreatePlayerModel() {
+    char path[0x100];
+    MResource<DinoCharaData> chara = gDinoResource->LoadChara(1);
+    DinoCharaState state;
+    gDinoBackup->GetChara(1, &state);
+    u32 body;
+    if ((body = state.bodyModel) >= ((const DinoStatusCharaData *)chara.Get())->bodyModelCount) {
+        return;
+    }
+    const u8 *data = (const u8 *)chara.Get();
+    OS_SPrintf(path, data_ov006_02190e1c.bodyPathFormat,
+               data + ((const u32 *)(data + ((const DinoStatusCharaData *)data)->bodyModelNames))[body], 1);
+    if (!MFileExists(std::string(path))) {
+        return;
+    }
+    M3DScene *scene = new M3DScene((u32)(data_ov003_021624cc + 4), 0xF618);
+    scene->mUnk14 = 1;
+    scene->mUnk18 = 0x12C000;
+    scene->mM3d->mBgCntBits.priority = 3;
+    scene->SetUnk80(-0x56, 0);
+    VecFx32 v;
+    v.x = 0;
+    v.y = 0x4CC;
+    v.z = 0;
+    scene->SetCameraTarget(&v);
+    v.x = 0;
+    v.y = 2 << 12;
+    v.z = 7 << 12;
+    scene->SetCameraPos(&v);
+    MAnmModel *model = new MAnmModel(scene);
+    model->SetFrames(0, 0x40000000);
+    model->Load(path, 0);
+    model->mUnkF4 = 1;
+    model->mFollowParent = TRUE;
+    model->SetRotRef(&data_ov006_02190040);
+    mParallel.AddTail(model);
+    int joint = model->mModel->FindJoint(data_ov006_021913cc);
+    if (state.headModel >= ((const DinoStatusCharaData *)chara.Get())->headModelCount) {
+        return;
+    }
+    if (gDinoBackup->GetSystemVar(4)) {
+        MResource<DinoHeadMaskDefs> masks = gDinoResource->LoadHeadMaskDefs();
+        u32 id = gDinoBackup->GetSystemVar(4);
+        const u8 *defs = (const u8 *)masks.Get();
+        const DinoHeadMaskDef *mask =
+            (const DinoHeadMaskDef *)(defs + ((const u32 *)(defs + ((const DinoHeadMaskDefs *)defs)->tableOffset))[id]);
+        OS_SPrintf(path, data_ov006_02190e1c.headPathFormat, (const char *)mask + mask->modelName);
+    } else {
+        u32 head = state.headModel;
+        const u8 *data = (const u8 *)chara.Get();
+        OS_SPrintf(path, data_ov006_02190e1c.headPathFormat,
+                   data + ((const u32 *)(data + ((const DinoStatusCharaData *)data)->headModelNames))[head]);
+    }
+    MAnmModel *head = new MAnmModel(scene);
+    head->SetFrames(0, 0x40000000);
+    head->Load(path, 0);
+    head->SetParent(model, joint);
+    head->Run();
+    head->mUnkF4 = 1;
+    head->mFollowParent = TRUE;
+    head->SetUnk145();
+    mParallel.AddTail(head);
+    mParallel.AddTail(scene);
+}
+
 void DinoUiStatusMenu::SelectTab(int tab) {
     if (tab < 0 || tab > 2) {
         return;
@@ -675,6 +760,30 @@ void DinoUiStatusMenu::HandleMemberResult() {
     mUnk120 = 0;
 }
 
+extern const u32 data_0208aa4c, data_0208aae0;
+extern const int data_02089a2c, data_02089a30, data_02089a34;
+
+void DinoUiStatusMenu::OnOKDecided() {
+    if (mMode) {
+        return;
+    }
+    *mResult = 0;
+    if (mTeam->slots[0]) {
+        if (DinoTeamDiffers(mTeam, (DinoTeam *)mUnk11C)) {
+            mSerial.AddTail(new DinoCommonWindowMessageBox(MPoint(128, 96),
+                                                           std::string(gDinoResource->GetText(data_0208aae0)), 4));
+        } else {
+            mSerial.AddTail(new MTimer(data_02089a34));
+        }
+        GetSerial()->AddTail(MTaskSetWaitEmptyTask::Create(mUnk130),
+                             gLcd->mMain->mBright->CreateFadeOutToBlack(data_02089a30, data_02089a2c),
+                             MTaskExitTransfer::Create(&(MTask &)*this));
+    } else {
+        mSerial.AddTail(
+            new DinoCommonWindowMessageBox(MPoint(128, 96), std::string(gDinoResource->GetText(data_0208aa4c)), 4));
+    }
+}
+
 void DinoUiStatusMenu::PickReplacement(int index) {
     int i;
     for (i = 0; i < 5; i++) {
@@ -699,30 +808,6 @@ void DinoUiStatusMenu::PickReplacement(int index) {
     }
     mHelp = new DinoUiStatusChangeModeHelpTask(mUnkB8->GetFrame());
     mUnk108->AddTail(mHelp);
-}
-
-extern const u32 data_0208aa4c, data_0208aae0;
-extern const int data_02089a2c, data_02089a30, data_02089a34;
-
-void DinoUiStatusMenu::OnOKDecided() {
-    if (mMode) {
-        return;
-    }
-    *mResult = 0;
-    if (mTeam->slots[0]) {
-        if (DinoTeamDiffers(mTeam, (DinoTeam *)mUnk11C)) {
-            mSerial.AddTail(new DinoCommonWindowMessageBox(MPoint(128, 96),
-                                                           std::string(gDinoResource->GetText(data_0208aae0)), 4));
-        } else {
-            mSerial.AddTail(new MTimer(data_02089a34));
-        }
-        GetSerial()->AddTail(MTaskSetWaitEmptyTask::Create(mUnk130),
-                             gLcd->mMain->mBright->CreateFadeOutToBlack(data_02089a30, data_02089a2c),
-                             MTaskExitTransfer::Create(&(MTask &)*this));
-    } else {
-        mSerial.AddTail(
-            new DinoCommonWindowMessageBox(MPoint(128, 96), std::string(gDinoResource->GetText(data_0208aa4c)), 4));
-    }
 }
 
 // Swaps the picked member with the one decided on.
@@ -794,54 +879,57 @@ extern "C" u32 data_ov006_02191010[];
 extern "C" u32 data_ov006_02191018[];
 extern "C" u32 data_ov006_02191020[];
 extern "C" u32 data_ov006_02190f1c[];
-// NONMATCHING: register choice/scheduling of the pooled stores.
+// NONMATCHING: register choice/scheduling of the pooled stores. The anchors' register order follows the order their
+// addresses are first set up (the game: e1c, e9c, f9c, then the shared 8); the mixed pointer/macro forms and the 8
+// stored first are a searched compromise (96.6%) until a form with the game's store order is found.
 static struct DinoUiPartsTabIconMenuItemStaticInit {
     DinoUiPartsTabIconMenuItemStaticInit() {
-        volatile s32 *p = (volatile s32 *) &data_ov006_02190e1c;
-        p[0x44 / 4] = 128;
-        p[0x48 / 4] = 176;
-        p[0x6c / 4] = 8;
-        p[0x70 / 4] = 150;
-        p = (volatile s32 *) &data_ov006_02190e9c;
-        p[0x4 / 4] = 64;
-        p[0x8 / 4] = 112;
+        DINO_POOL_WORD(data_ov006_02190e1c, 0x6c) = 8;
+        volatile s32 *v_e9c = (volatile s32 *) &data_ov006_02190e9c;
+        volatile s32 *v_f9c = (volatile s32 *) &data_ov006_02190f9c;
+        DINO_POOL_WORD(data_ov006_02190e1c, 0x44) = 128;
+        DINO_POOL_WORD(data_ov006_02190e1c, 0x48) = 176;
+        DINO_POOL_WORD(data_ov006_02190e1c, 0x70) = 150;
+        DINO_POOL_WORD(data_ov006_02190e9c, 0x4) = 64;
+        volatile s32 *v_1008 = (volatile s32 *) &data_ov006_02191008;
+        v_e9c[0x8 / 4] = 112;
         DINO_POOL_WORD(data_ov006_02190e1c, 0x4c) = 27;
         DINO_POOL_WORD(data_ov006_02190e1c, 0x50) = 10;
         DINO_POOL_WORD(data_ov006_02190e1c, 0x34) = 36;
         DINO_POOL_WORD(data_ov006_02190e1c, 0x38) = 115;
-        DINO_POOL_WORD(data_ov006_02190e9c, 0x1c) = 117;
-        DINO_POOL_WORD(data_ov006_02190e9c, 0x20) = 65;
-        DINO_POOL_WORD(data_ov006_02190e1c, 0x5c) = 117;
+        volatile s32 *v_e1c = (volatile s32 *) &data_ov006_02190e1c;
+        v_e9c[0x1c / 4] = 117;
+        v_e9c[0x20 / 4] = 65;
+        v_e1c[0x5c / 4] = 117;
         DINO_POOL_WORD(data_ov006_02190e1c, 0x60) = 81;
         DINO_POOL_WORD(data_ov006_02190e1c, 0x7c) = 89;
-        DINO_POOL_WORD(data_ov006_02190e9c, 0x0) = 89;
-        DINO_POOL_WORD(data_ov006_02190e1c, 0x2c) = 128;
-        DINO_POOL_WORD(data_ov006_02190e1c, 0x30) = 96;
-        DINO_POOL_WORD(data_ov006_02190e9c, 0xc) = 128;
+        v_e9c[0x0 / 4] = 89;
+        v_e1c[0x2c / 4] = 128;
+        v_e1c[0x30 / 4] = 96;
+        v_e9c[0xc / 4] = 128;
         DINO_POOL_WORD(data_ov006_02190e9c, 0x10) = 96;
-        p = (volatile s32 *) &data_ov006_02190f9c;
-        p[0x64 / 4] = 46;
-        p[0x68 / 4] = 152;
+        DINO_POOL_NV(s32, data_ov006_02190f9c, 0x64) = 46;
+        DINO_POOL_WORD(data_ov006_02190f9c, 0x68) = 152;
         DINO_POOL_WORD(data_ov006_02191008, 0x0) = 91;
-        DINO_POOL_WORD(data_ov006_02191008, 0x4) = 152;
+        v_1008[0x4 / 4] = 152;
         DINO_POOL_WORD(data_ov006_02191010, 0x0) = 128;
         DINO_POOL_WORD(data_ov006_02191010, 0x4) = 152;
-        p = (volatile s32 *) &data_ov006_02191018;
-        p[0x0 / 4] = 178;
-        p[0x4 / 4] = 152;
+        volatile s32 *v_1018 = (volatile s32 *) &data_ov006_02191018;
+        v_1018[0x0 / 4] = 178;
+        v_1018[0x4 / 4] = 152;
         DINO_POOL_WORD(data_ov006_02191020, 0x0) = 214;
         DINO_POOL_WORD(data_ov006_02191020, 0x4) = 152;
         DINO_POOL_WORD(data_ov006_02190e9c, 0x14) = -40;
-        DINO_POOL_WORD(data_ov006_02190e9c, 0x18) = -88;
+        v_e9c[0x18 / 4] = -88;
         DINO_POOL_WORD(data_ov006_02190e1c, 0x54) = -32;
-        DINO_POOL_WORD(data_ov006_02190e1c, 0x58) = 8;
-        DINO_POOL_WORD(data_ov006_02190e9c, 0x2c) = -6;
-        DINO_POOL_WORD(data_ov006_02190e9c, 0x30) = 12;
-        DINO_POOL_WORD(data_ov006_02190f1c, 0x4c) = DINO_POOL_WORD(data_ov006_02190f9c, 0x64);
-        DINO_POOL_WORD(data_ov006_02190f1c, 0x50) = DINO_POOL_WORD(data_ov006_02190f9c, 0x68);
-        DINO_POOL_WORD(data_ov006_02190f1c, 0x54) = DINO_POOL_WORD(data_ov006_02190f9c, 0x6c);
-        DINO_POOL_WORD(data_ov006_02190f1c, 0x58) = DINO_POOL_WORD(data_ov006_02190f9c, 0x70);
-        DINO_POOL_WORD(data_ov006_02190f1c, 0x5c) = DINO_POOL_WORD(data_ov006_02190f9c, 0x74);
-        DINO_POOL_WORD(data_ov006_02190f1c, 0x60) = DINO_POOL_WORD(data_ov006_02190f9c, 0x78);
+        v_e1c[0x58 / 4] = 8;
+        v_e9c[0x2c / 4] = -6;
+        v_e9c[0x30 / 4] = 12;
+        DINO_POOL_WORD(data_ov006_02190f1c, 0x4c) = v_f9c[0x64 / 4];
+        DINO_POOL_WORD(data_ov006_02190f1c, 0x50) = v_f9c[0x68 / 4];
+        DINO_POOL_WORD(data_ov006_02190f1c, 0x54) = v_f9c[0x6c / 4];
+        DINO_POOL_WORD(data_ov006_02190f1c, 0x58) = v_f9c[0x70 / 4];
+        DINO_POOL_WORD(data_ov006_02190f1c, 0x5c) = v_f9c[0x74 / 4];
+        DINO_POOL_WORD(data_ov006_02190f1c, 0x60) = v_f9c[0x78 / 4];
     }
 } sDinoUiPartsTabIconMenuItemStaticInit;

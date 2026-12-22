@@ -2,6 +2,7 @@
 // Only the destructors are decompiled so far.
 
 // The buttons' destructors have the base destructor body inlined; auto-inlining the one defined above does that.
+#pragma ipa file
 #pragma auto_inline on
 
 #include "game/dino_ui2_parts_rock_name.h"
@@ -196,6 +197,7 @@ void DinoUi2ContainerBaseDecideButton::OnDecide() {
     }
 }
 
+#pragma auto_inline off
 void DinoUi2ContainerBaseMenu::ClearItems() {
     RemoveLink(mLinkFrom, 4);
     for (int i = 0; i < mItems.size(); i++) {
@@ -204,6 +206,7 @@ void DinoUi2ContainerBaseMenu::ClearItems() {
     }
     mItems.clear();
 }
+#pragma auto_inline on
 
 extern MView *data_ov004_02177284; // the view the cross-fade keeps
 
@@ -354,8 +357,12 @@ extern "C" MPoint data_ov004_02176bc4;
 extern "C" const u32 data_0208aac8; // the empty slots' help text
 
 // Makes the page's buttons (blank past the last entry) and links them in a grid.
+// (Pushed through a reference, which gives the game's order for push_back's byte temps under -ipa file.)
+static inline void DinoPushItem(std::vector<void *> &v, void *const &x) {
+    v.push_back(x);
+}
+
 void DinoUi2ContainerBaseMenu::RefreshPage2() {
-    u32 emptyText = data_0208aac8;
     for (int i = 0; i < 8; i++) {
         DinoUi2PartsKasekiButton *button;
         if (mUnk134.size() > i + mPage * 8) {
@@ -376,10 +383,10 @@ void DinoUi2ContainerBaseMenu::RefreshPage2() {
                            data_ov004_02176b44.mRow.x * (i / 4),
                        data_ov004_02176bc4.y + data_ov004_02176b44.mColumn.y * (i % 4) +
                            data_ov004_02176b44.mRow.y * (i / 4)),
-                (const DinoUiKasekiIcon &)DinoUi2GetEmptyKasekiInfo(), 0, emptyText);
+                (const DinoUiKasekiIcon &)DinoUi2GetEmptyKasekiInfo(), 0, data_0208aac8);
             button->HideMotion();
         }
-        mItems.push_back(button);
+        DinoPushItem(mItems, button);
         AddItem(button);
     }
     DinoUi2LinkKasekiGrid(this, (std::vector<MMenuItem *> &)mItems, mLinkFrom);
@@ -554,7 +561,7 @@ void DinoUi2CannonShootMenu::FinishDecide() {
         for (int i = 0; i < 8; i++) {
             if (mFlags[i]) {
                 mFlags[i] = FALSE;
-                mChosen->push_back((void *)i);
+                DinoPushItem(*mChosen, (void *)i);
             }
         }
         mUnkFC = 0;
@@ -592,14 +599,16 @@ MTask *DinoUi2CannonShootMenu::CreateUnk2C() {
 #pragma auto_inline off
 // The fossil list's vector members the game emits in this file (made explicitly until the code that fills the list is
 // decompiled).
-// NONMATCHING: the game addresses the button info from the stack temporaries' base (ours keeps its own pointer).
+template void std::__vec_deleter<DinoUiFossilEntry, std::allocator<DinoUiFossilEntry> >::sub_push_back(const DinoUiFossilEntry &x, Metrowerks::int2type<true>);
+
+// (DinoUi2GetKasekiButtonInfo seen as returning the list entry, as DinoGetFossilEntry.)
 void DinoUi2ContainerBaseMenu::RefreshEntries() {
     mUnk134.clear();
     for (int i = 0; i < mUnkFD; i++) {
         DinoBackupEntry entry;
         GetEntry(i, &entry);
         if (entry.id) {
-            mUnk134.push_back((const DinoUiFossilEntry &)DinoUi2GetKasekiButtonInfo(&entry));
+            mUnk134.push_back(((DinoUiFossilEntry(*)(const DinoBackupEntry *))DinoUi2GetKasekiButtonInfo)(&entry));
         }
     }
     if (mUnk134.size() == 0) {
@@ -609,10 +618,9 @@ void DinoUi2ContainerBaseMenu::RefreshEntries() {
     }
 }
 
-template void std::__vec_deleter<DinoUiFossilEntry, std::allocator<DinoUiFossilEntry> >::sub_push_back(const DinoUiFossilEntry &x, Metrowerks::int2type<true>);
 
 // The file's static initialization (see dino_static_init.h).
-// NONMATCHING: register choice/scheduling of the pooled stores.
+// (One pool: the words past its first 0x80 bytes go through the same anchor, so the stores schedule as the game's.)
 static struct DinoUi2ContainerBaseMenuItemStaticInit {
     DinoUi2ContainerBaseMenuItemStaticInit() {
         DINO_POOL_WORD(data_ov004_02176b44, 0x20) = 128;
@@ -621,8 +629,8 @@ static struct DinoUi2ContainerBaseMenuItemStaticInit {
         DINO_POOL_WORD(data_ov004_02176b44, 0x3c) = 96;
         DINO_POOL_WORD(data_ov004_02176b44, 0x10) = 128;
         DINO_POOL_WORD(data_ov004_02176b44, 0x14) = 96;
-        DINO_POOL_WORD(data_ov004_02176bc4, 0x0) = 53;
-        DINO_POOL_WORD(data_ov004_02176bc4, 0x4) = 35;
+        DINO_POOL_WORD(data_ov004_02176b44, 0x80) = 53;
+        DINO_POOL_WORD(data_ov004_02176b44, 0x84) = 35;
         DINO_POOL_WORD(data_ov004_02176b44, 0x70) = 50;
         DINO_POOL_WORD(data_ov004_02176b44, 0x74) = 0;
         DINO_POOL_WORD(data_ov004_02176b44, 0x28) = 0;

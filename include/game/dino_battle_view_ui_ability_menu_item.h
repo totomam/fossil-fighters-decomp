@@ -116,6 +116,10 @@ public:
 
     class SetPriorityTask : public MTask {
     public:
+        SetPriorityTask(AttackMenuBarMotion *bar, int priority) {
+            mBar = bar;
+            mPriority = priority;
+        }
         virtual ~SetPriorityTask();
         virtual void Execute();
 
@@ -146,6 +150,7 @@ public:
 
 class DinAttackItemHelp : public DinoBattleHelpBase {
 public:
+    DinAttackItemHelp(const MRect &rect, u32 textId, MDisplay *display) : DinoBattleHelpBase(display, rect, textId) {}
     virtual ~DinAttackItemHelp();
     virtual MRect GetRect();
 

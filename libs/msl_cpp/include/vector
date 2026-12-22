@@ -16,6 +16,30 @@
 // from key decomp
 
 namespace std {
+    template <class C, class Traits, class Alloc> class basic_string;
+    template <typename T, typename Allocator> class vector;
+
+    // How a reallocation moves the old elements: scalars, strings and vectors are moved with memcpy (the
+    // old ones zeroed), anything else is constructed one by one from the end.
+    template <class T> struct __vec_move_tag {
+        enum { value = is_scalar<T>::value ? 2 : 0 };
+    };
+    // Whether push_back's slow path makes its tag itself (true) or one call further in: the game's element types
+    // whose copy constructor copies a vector (and so has a tag of its own) do the former.
+    template <class T> struct __vec_push_tag {
+        enum { value = 0 };
+    };
+    template <class U, class A> struct __vec_push_tag<vector<U, A> > {
+        enum { value = 1 };
+    };
+
+    template <class C, class Traits, class Alloc> struct __vec_move_tag<basic_string<C, Traits, Alloc> > {
+        enum { value = 2 };
+    };
+    template <class U, class A> struct __vec_move_tag<vector<U, A> > {
+        enum { value = 2 };
+    };
+
     template <bool> class __vector_common {
     public:
         static void throw_length_error();
@@ -61,7 +85,9 @@ namespace std {
         Allocator *alloc;
     };
 
-    template <class T> inline void __msl_assign(T &d, const T &s, Metrowerks::int2type<true>) {
+    // (The element goes through a stack temp of type T: the game converts each one into a byte and reads it back,
+    // as a volatile copy does.)
+    template <class T> inline void __msl_assign(T &d, volatile T s, Metrowerks::int2type<true>) {
         d = s;
     }
 
@@ -152,6 +178,9 @@ namespace std {
 
         iterator erase(iterator __first, iterator __last, UnkMSLStruct1);
         iterator erase(iterator pos, UnkMSLStruct1);
+        iterator erase(iterator pos) {
+            return erase(pos, UnkMSLStruct1());
+        }
 
         void sub_push_back(const_reference x, Metrowerks::int2type<false>);
         void sub_push_back(const_reference x, Metrowerks::int2type<true>);
@@ -260,11 +289,19 @@ namespace std {
         void init_copy(const T *first, const T *last, Metrowerks::int2type<true>);
         // Fills an empty vector from [first, last) (out of line; the range constructor's work).
         template <class It> void init(It first, It last, Metrowerks::int2type<false>);
-        template <class It> void move_range_at_end(It first, It last) {
-            UnkMSLStruct1 unk = UnkMSLStruct1();
-            for (pointer p = data_ + size_; first != last; ++first, ++p) {
+        // (One by-value hop: last taken by reference, then both passed on by value, so the game copies last before
+        // first and still gives it the lower stack slot.)
+        template <class It> static void move_range(const It &last, It first, pointer p) {
+            move_range_copy(first, last, p);
+        }
+        template <class It> static void move_range_copy(It first, It last, pointer p) {
+            for (; first != last; ++first, ++p) {
                 __msl_assign<T>(*p, *first, Metrowerks::int2type<true>());
             }
+        }
+        template <class It> void move_range_at_end(const It &first, const It &last) {
+            UnkMSLStruct1 unk = UnkMSLStruct1();
+            move_range(last, first, data_ + size_);
         }
         // Copies plain data in one move (an inline of its own, so the length is worked out again).
         static void copy_trivial(const T *first, const T *last, T *dest) {
@@ -281,6 +318,25 @@ namespace std {
         // Replaces the contents with [first, last) (operator='s work; a member template, so it is emitted after
         // its first use).
         template <class It> void assign(It first, It last, Metrowerks::int2type<true>);
+        // Copies over the elements in place and erases or appends the rest (assign's work when it fits). An inline
+        // of its own taking n by reference, or mid and the destination swap registers; the (size_t) casts read n
+        // once, and the append is written out so its tag byte sits below the erase's.
+        void assign_in_place(const T *first, const T *last, const size_t &n) {
+            const T *mid = first;
+            mid += std::min(n, size_);
+            T *d = data_;
+            for (; first < mid; first++, d++) {
+                *d = *first;
+            }
+            if ((size_t)n < size_) {
+                erase_at_end(size_ - (size_t)n);
+            } else if (size_ < (size_t)n) {
+                UnkMSLStruct1 unk = UnkMSLStruct1();
+                for (pointer p = data_ + size_; mid != last; mid++, p++, size_++) {
+                    alloc().construct(p, *mid);
+                }
+            }
+        }
 
         size_t max_size() const {
             return typename remove_reference<Allocator>::type().max_size();
@@ -295,10 +351,11 @@ namespace std {
         }
 
         void resize(size_t n) {
-            if (n > size_) {
-                append(n - size_, Metrowerks::int2type<true>());
-            } else if (n < size_) {
-                erase_at_end(size_ - n);
+            size_t sz = size_;
+            if (n > sz) {
+                append(n - sz, Metrowerks::int2type<true>());
+            } else if (n < sz) {
+                erase_at_end(sz - n);
             }
         }
 
@@ -354,6 +411,20 @@ namespace std {
             }
         }
 
+        // reallocate_copy_alt, out of line (vector::reserve calls it).
+        void reallocate_copy_trivial(size_t n);
+
+        // Inserts [first, last) before pos (out of line; vector::insert's work).
+        template <class It> void insert(iterator pos, It first, It last, Metrowerks::int2type<false>);
+        // Moves the old elements around the n inserted at off into the new buffer and frees the old one (out of
+        // line; the reallocating insert's tail).
+        iterator insert_realloc_finish(pointer old, size_t off, size_t n, size_t old_cap);
+        template <class It> static void copy_range(It first, const It &last, pointer p) {
+            for (; first != last; ++first, ++p) {
+                __msl_assign<T>(*p, *first, Metrowerks::int2type<true>());
+            }
+        }
+
         bool empty() const {
             return size_ == 0;
         }
@@ -373,6 +444,57 @@ namespace std {
         std::swap(cap(), tmp.cap());
         std::swap(data_, tmp.data_);
         std::swap(size_, tmp.size_);
+    }
+
+    template <typename T, typename Allocator> void __vec_deleter<T, Allocator>::reallocate_copy_trivial(size_t n) {
+        __vec_deleter<T, Allocator> tmp;
+        tmp.init();
+        tmp.allocate(n);
+        tmp.move_construct_to_end_alt(begin(), end());
+        optimize_after_moved_from();
+        swap(cap(), tmp.cap());
+        swap(data_, tmp.data_);
+        swap(size_, tmp.size_);
+    }
+
+    template <typename T, typename Allocator>
+    template <class It>
+    void __vec_deleter<T, Allocator>::insert(iterator pos, It first, It last, Metrowerks::int2type<false>) {
+        size_t n = last.base() - first.base();
+        if (n == 0) {
+            return;
+        }
+        size_t c = cap();
+        if ((n <= c && size_ <= c - n) || expand_by(size_ + n - c)) {
+            size_t tail = end() - pos;
+            pointer e = end() + n;
+            size_ += n;
+            if (tail != 0) {
+                e = __copy_backward_trivial(e - (n + tail), e - n, e);
+            }
+            copy_range(first, last, e - n);
+        } else {
+            size_t off;
+            pointer old = data_;
+            size_t old_cap = cap();
+            off = pos - old;
+            allocate(size_ + n, grow_by(size_ + n - old_cap));
+            copy_range(first, last, data_ + off);
+            insert_realloc_finish(old, off, n, old_cap);
+        }
+    }
+
+    template <typename T, typename Allocator>
+    __vec_deleter<T, Allocator>::iterator __vec_deleter<T, Allocator>::insert_realloc_finish(pointer old, size_t off,
+                                                                                               size_t n, size_t old_cap) {
+        if (old != nullptr) {
+            pointer d = data_;
+            __copy_trivial(old, old + off, d);
+            __copy_trivial(old + off, old + size_, d + off + n);
+            alloc().deallocate(old, old_cap);
+        }
+        size_ += n;
+        return data_ + off;
     }
 
     template <typename T, typename Allocator> void __vec_deleter<T, Allocator>::init(size_t n) {
@@ -510,19 +632,7 @@ namespace std {
             m = grow_by(n - c);
             goto grow;
         }
-        {
-            const T *mid = first;
-            mid += std::min(n, size_);
-            T *d = data_;
-            for (; first < mid; first++, d++) {
-                *d = *first;
-            }
-            if (n < size_) {
-                erase_at_end(size_ - n);
-            } else if (size_ < n) {
-                construct_range_at_end(mid, last);
-            }
-        }
+        assign_in_place(first, last, n);
         return;
     grow:
         reallocate_clear(n, m);
@@ -569,13 +679,13 @@ namespace std {
 
     template <typename T, typename Allocator>
     void __vec_deleter<T, Allocator>::init_copy(const T *first, const T *last, Metrowerks::int2type<true>) {
-        size_t n = last - first;
+        ptrdiff_t n = last - first;
         if (n != 0) {
             allocate(n, Metrowerks::int2type<true>());
             UnkMSLStruct1 unk = UnkMSLStruct1();
             if (is_scalar<T>::value) {
-                // (Scalars are moved in one go.)
-                copy_trivial(first, last, data_ + size_);
+                // (Scalars are moved in one go, through the iterator copy: the game recomputes the count.)
+                __copy_trivial(const_cast<T *>(first), const_cast<T *>(last), data_ + size_);
                 size_ += last - first;
                 return;
             }
@@ -673,6 +783,10 @@ namespace std {
         }
 
         void construct_at_end(size_t n) {
+            construct_at_end(n, Metrowerks::int2type<TAG_UNK>());
+        }
+
+        void construct_at_end(size_t n, Metrowerks::int2type<TAG_UNK>) {
             for (pointer p = _Base::data_ + start_ + _Base::size_; n; n--, p++, _Base::size_++) {
                 _Base::alloc().construct(p, T());
             }
@@ -690,7 +804,7 @@ namespace std {
         }
 
         void move_construct_to_begin(pointer first, pointer last) {
-            move_construct_to_begin(first, last, Metrowerks::int2type<is_pointer<T>::value ? 2 : 0>());
+            move_construct_to_begin(first, last, Metrowerks::int2type<__vec_move_tag<T>::value>());
         }
 
         void move_construct_to_begin(pointer first, pointer last, Metrowerks::int2type<TAG_UNK>) {
@@ -776,6 +890,9 @@ namespace std {
                     new (this->end()) T(x);
                     this->size_++;
                 }
+            } else if (__vec_push_tag<T>::value) {
+                this->sub_push_back(x, Metrowerks::int2type<Metrowerks::has_trivial_copy_ctor<T>::value &&
+                                                            Metrowerks::has_trivial_assignment<T>::value>());
             } else {
                 this->sub_push_back(x);
             }
@@ -900,9 +1017,16 @@ namespace std {
             this->init();
             this->init(n, value);
         }
-        template <class It> vector(It first, It last) {
+        template <class It> vector(It first, It last, const Allocator &a = Allocator()) {
             this->init();
+            // (Two zeroed tag temporaries, then the tag init gets, never set, in the lowest byte; the range is read
+            // through move iterators made here: the game's layout in MMultiPlayMessageHub::SendTo.)
+            Metrowerks::int2type<false>();
+            Metrowerks::int2type<false>();
             Metrowerks::int2type<false> t;
+            choose_init(__msl_move_iter<It>(first), __msl_move_iter<It>(last), t);
+        }
+        template <class It> void choose_init(It first, It last, const Metrowerks::int2type<false> &t) {
             this->init(first, last, t);
         }
         vector(const vector &x) {
@@ -935,6 +1059,28 @@ namespace std {
             _Constructor::push_back(x);
         }
 
+        // (The two tag temporaries are arguments, and the range is read through move iterators made one level down:
+        // the game's layout in MMultiPlayMessageHub::ReceivePending.)
+        template <class It> void insert(iterator pos, It first, It last) {
+            choose_insert(pos, first, last, UnkMSLStruct1(), UnkMSLStruct1());
+        }
+        template <class It>
+        void choose_insert(iterator pos, It first, It last, const UnkMSLStruct1 &, const UnkMSLStruct1 &) {
+            _Deleter::insert(pos.base(), __msl_move_iter<It>(first), __msl_move_iter<It>(last),
+                             Metrowerks::int2type<false>());
+        }
+
+        void reserve(size_t n) {
+            if (n > this->cap()) {
+                // (Scalars are moved with one copy.)
+                if (is_scalar<T>::value) {
+                    this->reallocate_copy_trivial(n);
+                } else {
+                    this->reallocate_copy(n);
+                }
+            }
+        }
+
         void clear() {
             this->erase_at_end(this->size_);
         }
@@ -961,6 +1107,7 @@ namespace std {
             return iterator(_Deleter::erase(pos.ptr_, UnkMSLStruct1()));
         }
     };
+
 
 
     // Vectors of pointers share the vector<void *> code.
@@ -1043,7 +1190,7 @@ namespace std {
             return iterator((T **) _Base::erase((void **) first.ptr_, (void **) last.ptr_, UnkMSLStruct1()));
         }
         iterator erase(iterator pos) {
-            return iterator((T **) _Base::erase((void **) pos.ptr_, UnkMSLStruct1()));
+            return iterator((T **) _Base::erase((void **) pos.ptr_));
         }
     };
 } // namespace std

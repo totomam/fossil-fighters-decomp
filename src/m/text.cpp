@@ -1,4 +1,5 @@
-// MText and its transfers. Not decompiled yet: the tile map copy with flips (func_02056750).
+#pragma ipa file
+// MText and its transfers.
 
 #include "m/text.h"
 #include "m/looper.h"
@@ -117,20 +118,29 @@ void MText::Update() {
     *(volatile u32 *)mDisplay->GetRegs18(mBg) = (u16)offset.x | ((u16)offset.y << 16);
 }
 
-// NONMATCHING: these three differ from the game in register and stack slot allocation only.
+// (The game makes the tasks through small inlines, which order their temporaries' stack slots.)
+static inline MTextTransfer *MNewTextTransfer(MText *text, const u16 *src, MPoint srcSize, MRect srcRect, MPoint dst,
+                                              int tile, int palette, bool hflip, bool vflip) {
+    return new MTextTransfer(text, src, srcSize, srcRect, dst, tile, palette, hflip, vflip);
+}
+
+static inline MTextTransfer *MNewTextTransfer(MText *text, const u16 *src, MPoint srcSize, MPoint dst, int tile,
+                                              int palette, bool hflip, bool vflip) {
+    return new MTextTransfer(text, src, srcSize, dst, tile, palette, hflip, vflip);
+}
+
 void MText::Transfer(const u16 *src, MPoint srcSize, MRect srcRect, MPoint dst, int tile, int palette, bool hflip,
                      bool vflip) {
-    gLooper->AddTransferTask(new MTextTransfer(this, dst, src, srcSize, srcRect, tile, palette, hflip, vflip));
+    gLooper->AddTransferTask(MNewTextTransfer(this, src, srcSize, srcRect, dst, tile, palette, hflip, vflip));
 }
 
 void MText::Transfer(const u16 *src, MPoint srcSize, MPoint dst, int tile, int palette, bool hflip, bool vflip) {
-    gLooper->AddTransferTask(new MTextTransfer(this, dst, src, srcSize, tile, palette, hflip, vflip));
+    gLooper->AddTransferTask(MNewTextTransfer(this, src, srcSize, dst, tile, palette, hflip, vflip));
 }
 
 void MText::TransferSequence(MPoint srcSize, MRect srcRect, MPoint dst, int tile, int palette, bool hflip,
                              bool vflip) {
-    gLooper->AddTransferTask(new MTextTransfer(this, dst, sTileSequence, srcSize, srcRect, tile, palette, hflip,
-                                               vflip));
+    gLooper->AddTransferTask(MNewTextTransfer(this, sTileSequence, srcSize, srcRect, dst, tile, palette, hflip, vflip));
 }
 
 void MText::Fill(MRect rect, int tile, int palette, bool hflip, bool vflip) {
@@ -141,9 +151,95 @@ void MText::Fill(MRect rect, int tile, int palette, bool hflip, bool vflip) {
 MTextTransfer::~MTextTransfer() {
 }
 
-// Copies a w x h block of tile entries from (x, y) of the source to (dx, dy) of a 32x32 screen block, with the flips.
+// Copies h rows of w tile entries from (x, y) of the source into the screen block from (dx, dy), adding attr and
+// flipping with flip (the rows go bottom up when vertically flipped, each row right to left when horizontally).
+static inline void MTextCopyTiles(const u16 *src, int srcWidth, int x, int y, int w, int h, u32 base, int block, int dx,
+                                  int dy, u16 attr, u16 flip) {
+    const u16 *s;
+    if (!(flip & 0x800)) {
+        if (!(flip & 0x400)) {
+            u16 *d = (u16 *) base + ((dy + block * 32) * 32 + dx);
+            s = src + srcWidth * y + x;
+            int n;
+            int rows = h;
+            while (rows != 0) {
+                n = w;
+                while (n != 0) {
+                    n--;
+                    *d = (*s++ + attr) ^ flip;
+                    d++;
+                }
+                rows--;
+                d += 32 - w;
+                s += srcWidth - w;
+            }
+        } else {
+            u16 *d = (u16 *) base + ((dy + block * 32) * 32 + (dx + w - 1));
+            s = src + srcWidth * y + x;
+            int n;
+            int rows = h;
+            while (rows != 0) {
+                n = w;
+                while (n != 0) {
+                    n--;
+                    *d-- = (*s++ + attr) ^ flip;
+                }
+                rows--;
+                d += w + 32;
+                s += srcWidth - w;
+            }
+        }
+    } else {
+        if (!(flip & 0x400)) {
+            u16 *d = (u16 *) base + (((dy + h - 1) + block * 32) * 32 + dx);
+            s = src + srcWidth * y + x;
+            int n;
+            int rows = h;
+            while (rows != 0) {
+                n = w;
+                while (n != 0) {
+                    n--;
+                    *d++ = (*s++ + attr) ^ flip;
+                }
+                rows--;
+                d += -(w + 32);
+                s += srcWidth - w;
+            }
+        } else {
+            u16 *d = (u16 *) base + (((dy + h - 1) + block * 32) * 32 + (dx + w - 1));
+            s = src + srcWidth * y + x;
+            int n;
+            int rows = h;
+            while (rows != 0) {
+                n = w;
+                while (n != 0) {
+                    n--;
+                    *d-- = (*s++ + attr) ^ flip;
+                }
+                rows--;
+                d += -(32 - w);
+                s += srcWidth - w;
+            }
+        }
+    }
+}
+
+// Copies a w x h block of tile entries from (x, y) of the source to (dx, dy) of a 32x32 screen block, with the flips;
+// a copy crossing the block's bottom edge goes on in the block below (the source's last rows first when flipped).
 extern "C" void func_02056750(const u16 *src, int srcWidth, int srcHeight, int x, int y, int w, int h, u32 base,
-                              int size, int block, int dx, int dy, u16 attr, u16 flip);
+                              int size, int block, int dx, int dy, u16 attr, u16 flip) {
+    if (dy + h < 32) {
+        MTextCopyTiles(src, srcWidth, x, y, w, h, base, block, dx, dy, attr, flip);
+    } else if (!(flip & 0x800)) {
+        MTextCopyTiles(src, srcWidth, x, y, w, 32 - dy, base, block, dx, dy, attr, flip);
+        y += 32;
+        MTextCopyTiles(src, srcWidth, x, y - dy, w, h - (32 - dy), base, MText::GetDownBlock(size, block), dx, 0, attr,
+                       flip);
+    } else {
+        MTextCopyTiles(src, srcWidth, x, y + h - (32 - dy), w, 32 - dy, base, block, dx, dy, attr, flip);
+        MTextCopyTiles(src, srcWidth, x, y, w, h - (32 - dy), base, MText::GetDownBlock(size, block), dx, 0, attr, flip);
+    }
+}
 
 // Picks the screen block the destination is in; a copy crossing the block's right edge is done in two parts (in the
 // other order when flipped).
@@ -216,10 +312,9 @@ MTextFill::~MTextFill() {
 
 // Picks the screen block the rectangle starts in; a fill crossing a block's right or bottom edge carries on in the
 // next block.
-// NONMATCHING: dy gets the stack slot below the two row-count temporaries in the game.
 void MTextFill::Transfer() {
-    int block;
-    u32 base;
+    s32 block;
+    s32 base;
     int size;
     int dx;
     int dy;
@@ -253,8 +348,9 @@ void MTextFill::Transfer() {
             MTEXT_FILL_BLOCK(MTEXT_ENTRY(block, dx, dy), 32 - dx, 32 - dy);
             MTEXT_FILL_BLOCK(MTEXT_ENTRY(MText::GetDownBlock(size, block), dx, 0), 32 - dx, h - (32 - dy));
         }
-        int right = MText::GetRightBlock(size, block);
-        if (dy + h < 32) {
+        s32 right;
+        right = MText::GetRightBlock(size, block);
+        if (h + dy < 32) {
             MTEXT_FILL_BLOCK(MTEXT_ENTRY(right, 0, dy), w - (32 - dx), h);
         } else {
             MTEXT_FILL_BLOCK(MTEXT_ENTRY(right, 0, dy), w - (32 - dx), 32 - dy);

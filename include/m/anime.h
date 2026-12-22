@@ -62,6 +62,7 @@ class MPointAnime : public MAnime {
 public:
     MPointAnime(MPoint from, MPoint to);
     virtual void Apply(int step);
+    MPoint GetValue() const { return mValue; }
 
     MPoint mValue;  // 0x30
     MPoint mFrom;   // 0x38
@@ -74,6 +75,7 @@ class MRectAnime : public MAnime {
 public:
     MRectAnime(MRect from, MRect to);
     virtual void Apply(int step);
+    MRect GetValue() const { return mValue; }
 
     MRect mValue;   // 0x30
     MRect mFrom;    // 0x40

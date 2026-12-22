@@ -31,7 +31,7 @@ static inline u32 GetCreatureLevel(const DinoCreatureState &creature) {
 }
 
 // By unk0D, in the order 1, 3, 2, 4, 5, then the rest.
-struct DinoCreatureByFunc_0D {
+struct DinoCreatureByUnk0D {
     bool operator()(const u32 &a, const u32 &b) const {
         const DinoCreatureDef *defs[2];
         u32 ranks[2];

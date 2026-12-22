@@ -1,11 +1,21 @@
 // Trimming, splitting and joining strings, and converting text between the game's encodings (Shift-JIS and
 // UTF-8) and wide characters.
 
+#pragma ipa file
+
 #define MSL_STRING_DEFINITIONS
 #define MSL_STRING_PLUS_DEFINITIONS
 #include <set>
 #include "m/text_codec.h"
 #include "nitro/os.h"
+
+// (Callees instantiated ahead of their callers, so that none is followed by its callee in our object.)
+template std::string::size_type std::string::find_first_not_of(const char *s, std::string::size_type pos,
+                                                               std::string::size_type n) const;
+template std::string::size_type std::string::find_last_not_of(const char *s, std::string::size_type pos,
+                                                              std::string::size_type n) const;
+template void std::__red_black_tree<wchar_t, wchar_t, std::__identity<wchar_t>, std::less<wchar_t>,
+                                    std::allocator<wchar_t> >::destroy(std::__red_black_tree_common<true>::node_base *);
 
 // How many bytes follow a UTF-8 sequence's first byte, by its top four bits.
 static const int sUtf8TrailBytes[16] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2};
@@ -16,9 +26,35 @@ extern "C" struct {
     int mDefaultEncoding;   // 0x08
 } data_020c09c4;
 #define sDefaultEncoding (data_020c09c4.mDefaultEncoding)
+
+// The set's insert, spelled out: the game reads its pair's bools from the TU's .data pool (false at +1, true at +2)
+// where ours would pool them at its own offsets.
+typedef std::__red_black_tree<wchar_t, wchar_t, std::__identity<wchar_t>, std::less<wchar_t>, std::allocator<wchar_t> >
+    MWcharTree;
+template <> std::pair<MWcharTree::iterator, bool> MWcharTree::insert_unique(const wchar_t &v) {
+    node_base *last_not_greater;
+    bool left;
+    bool leftmost;
+    node_base *p = find_insert_position(std::__identity<wchar_t>::get(v), last_not_greater, left, leftmost);
+    if (last_not_greater == 0 || std::__identity<wchar_t>::less(static_cast<std::less<wchar_t> &>(*this),
+                                                                 static_cast<node *>(last_not_greater)->data_,
+                                                                 std::__identity<wchar_t>::get(v))) {
+        return std::pair<iterator, bool>(iterator(insert_node_at(p, left, leftmost, v)),
+                                         *((const bool *)&data_020c09c4 + 2));
+    }
+    return std::pair<iterator, bool>(iterator(last_not_greater), *((const bool *)&data_020c09c4 + 1));
+}
 static std::set<wchar_t> sUnkTextChars;
+// (Four placeholder .rodata objects between the sets: they move each set's destructor-chain entry in front of it in
+// the .bss layout, as the game has it: chain, sUnkChars, chain, sUnkTextChars.)
+extern const int gTextCodecLayoutPad0 = 0;
+extern const int gTextCodecLayoutPad1 = 0;
+extern const int gTextCodecLayoutPad2 = 0;
+extern const int gTextCodecLayoutPad3 = 0;
 static std::set<wchar_t> sUnkChars;
-static OSOwnerInfo *sOwnerInfo;
+// (The game has the owner info pointer after the sets, which our 4-byte-statics-first .bss layout can't give: it is
+// left to the game's symbol.)
+extern OSOwnerInfo *sOwnerInfo;
 
 // Removes the spaces at each end.
 static std::string MTrimString(std::string text) {
@@ -166,7 +202,8 @@ void MSetUnkText(std::string text) {
 
 static void MSetUnkTextChars(std::wstring text) {
     sUnkTextChars.clear();
-    sUnkTextChars.insert(text.begin(), text.end());
+    const wchar_t *e = text.end().p_;
+    sUnkTextChars.insert(text.begin(), std::wstring::const_iterator(e));
 }
 
 BOOL MIsUnkTextChar(wchar_t c) {

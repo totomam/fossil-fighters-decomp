@@ -4,6 +4,8 @@
 #include "game/dino_field_area_panel.h"
 #include "game/dino_field_camera_hook.h"
 #include "m/anime.h"
+#include "m/3d_scene.h"
+#include <stdlib.h>
 
 // The angle t of the way back from `to` to `from`, turning the short way round.
 static u16 LerpAngle(u16 from, u16 to, MFx32 t) {
@@ -61,7 +63,7 @@ DinoFieldCamera::DinoFieldCamera(DinoField *field, u32 namePanel)
 class DinoFieldCameraMoveAnime : public MAnime {
 public:
     // Each angle turns the short way round.
-    DinoFieldCameraMoveAnime(DinoFieldCamera *camera, u16 fromX, u16 fromY, u16 fromZ, u32 fromScale, u16 toX, u16 toY,
+    DinoFieldCameraMoveAnime(DinoFieldCamera *camera, u16 fromX, u16 fromY, u16 fromZ, MFx32 fromScale, u16 toX, u16 toY,
                              u16 toZ, u32 toScale, u32 duration, int ease) {
         mCamera = camera;
         mSteps = 0x100;
@@ -88,7 +90,7 @@ public:
         } else {
             mToZ = mFromZ - (0x10000 - d);
         }
-        mFromScale.v = fromScale;
+        mFromScale = fromScale;
         mToScale.v = toScale;
     }
     virtual ~DinoFieldCameraMoveAnime();
@@ -174,6 +176,229 @@ void DinoFieldCamera::SetUnkD4(u16 a, u16 b, u16 c, MFx32 d) {
 
 MFx32 DinoFieldCamera::GetUnk148() {
     return mUnk148;
+}
+
+// The camera's follow settings (in the excavation defs).
+struct DinoFieldCameraSettings {
+    fx32 ease;      // 0x00: how much of its velocity the target keeps moving by each frame
+    fx32 spring;    // 0x04
+    fx32 reach;     // 0x08: how far (times the camera's tangent) the target may lag the focus
+    fx32 damping;   // 0x0C: how much of the target's distance to the focus goes each frame
+};
+
+// d less the part damping takes, rounded away from zero (0 stays 0).
+static inline fx32 DinoCameraDamp(fx32 d, fx32 damping) {
+    MFx32 perm83;
+    {
+    }
+    if (d > 0) {
+        return d - FX_Mul(d, damping) - 1;
+    }
+    if (d < 0) {
+        return d - FX_Mul(d, damping) + 1;
+    }
+    return 0;
+}
+
+// The camera's place: distance from the target (at least 1) at the pitch (kept off straight down and up) and yaw.
+static inline void DinoCameraOrbit(VecFx32 *pos, const VecFx32 &target, int yaw, int pitch, fx32 distance) {
+    int perm692;
+    if (distance < FX32_ONE) {
+        distance = FX32_ONE;
+    }
+    perm692 = (u16)yaw;
+    if ((u16)pitch <= 0xC0FF && (u32)pitch > 0x8000) {
+        pitch = 0xC0FF;
+    } else if ((u32)pitch >= 0x3F00 && (u32)pitch < 0x8000) {
+        pitch = 0x3F00;
+    }
+    const fx32 h = (FX_CosIdx((u16)pitch) * distance) >> FX32_SHIFT;
+    u32 perm156;
+    const fx32 y = (FX_SinIdx((u16)pitch) * distance) >> FX32_SHIFT;
+    pos->x = h;
+    pos->y = y;
+    pos->z = h;
+    pos->x = target.x + ((FX_SinIdx(perm692) * h) >> FX32_SHIFT);
+    pos->y = target.y + y;
+    pos->z = target.z + ((FX_CosIdx((u16)yaw) * h) >> FX32_SHIFT);
+}
+
+// Moves the camera: the focus height follows the ground; the target follows the focus (dragged along within reach while
+// tracking, else easing in), and the camera sits at the target's distance and angles from it.
+// NONMATCHING: 91.9%, the game truncates the yaw and pitch to u16 twice more around the orbit (more inline levels?), and
+// the drag's length and angle temporaries are scheduled differently.
+void DinoFieldCamera::UnkV14() {
+    MFx32 over;
+    fx32 dz;
+    const DinoFieldCameraSettings *settings = (const DinoFieldCameraSettings *)gDinoResource->GetExcavate78();
+    if ((!mField->IsUnk258() && mTracking) || !mHeightSet) {
+        fx32 height = mField->GetGroundHeight(mUnk94, mUnk9C);
+        if (height != (fx32)0x80000000) {
+            height += mUnkD0;
+            const fx32 eased = ((s32)mUnk98 * 30 + height * 2) >> 5;
+            if ((s32)mUnk98 != eased) {
+                mUnk98 = eased;
+            } else {
+                mUnk98 = height;
+            }
+        }
+    }
+    mUnk148 = mUnkDC * MFx32::FromRaw(FX_SinIdx(mUnkD4)) / MFx32::FromRaw(FX_CosIdx(mUnkD4));
+    MFx32 reach = mUnk148 * MFx32::FromRaw(settings->reach);
+    if (!mField->IsUnk258() && mTracking) {
+        mHeightSet = FALSE;
+        MFx32Point d(MFx32::FromRaw(mUnk94 - mUnkAC.x), MFx32::FromRaw(mUnk9C - mUnkAC.z));
+        MFx32 length = d.Length();
+        if (length > reach) {
+            int angle = MFx32PointAngle(d);
+            over = length - reach;
+            mUnkAC.x += (MFx32::FromRaw(FX_CosIdx(angle)) * over).v;
+            mUnkAC.z += (MFx32::FromRaw(FX_SinIdx(angle)) * over).v;
+        }
+        mUnkAC.y = mUnk98;
+    } else if (mHeightSet != 0) {
+        mUnkAC.x = mUnk94;
+        mUnkAC.y = mUnk98;
+        mUnkAC.z = (int) mUnk9C;
+    } else {
+        mUnkAC.x += FX_Mul(mUnkC4, settings->ease);
+        mUnkAC.y += FX_Mul(mUnkC8, settings->ease);
+        mUnkAC.z += FX_Mul(mUnkCC, settings->ease);
+        mUnkC4 = mUnkC8 = mUnkCC = 0;
+        mUnkAC.x = DinoCameraDamp(mUnkAC.x - mUnk94, settings->damping) + mUnk94;
+        mUnkAC.y = DinoCameraDamp(mUnkAC.y - mUnk98, settings->damping) + mUnk98;
+        mUnkAC.z = DinoCameraDamp(mUnkAC.z - mUnk9C, settings->damping) + mUnk9C;
+        if (labs(mUnkAC.x - mUnk94) < 40 && labs(mUnkAC.y - mUnk98) < 40 && labs(mUnkAC.z - mUnk9C) < 40) {
+            mHeightSet = TRUE;
+        }
+    }
+    if (!mField->IsUnk258() && mTracking) {
+        fx32 dx = mUnkAC.x - mUnkA0.x;
+        fx32 vx;
+        fx32 dy = mUnkAC.y - mUnkA0.y;
+        dz = mUnkAC.z - mUnkA0.z;
+        mUnkA0.x = mUnkAC.x;
+        mUnkA0.y = mUnkAC.y;
+        mUnkA0.z = mUnkAC.z;
+        fx32 k = (MFx32::FromRaw(settings->spring) / reach).v;
+        vx = DinoCameraDamp(mUnkC4 + dx, k);
+        fx32 vy = DinoCameraDamp(mUnkC8 + dy, k);
+        fx32 vz = DinoCameraDamp(mUnkCC + dz, k);
+        mUnkAC.x += FX_Mul(mUnkC4, settings->ease) - FX_Mul(vx, settings->ease);
+        mUnkAC.y += FX_Mul(mUnkC8, settings->ease) - FX_Mul(vy, settings->ease);
+        int perm297 = settings->ease;
+        mUnkAC.z += FX_Mul(mUnkCC, perm297) - FX_Mul(vz, settings->ease);
+        mUnkC4 = vx;
+        mUnkC8 = vy;
+        mUnkCC = vz;
+    } else {
+        mUnkA0.x = mUnkAC.x;
+        mUnkA0.y = mUnkAC.y;
+        mUnkA0.z = mUnkAC.z;
+    }
+    mUnkB8.x = mUnkAC.x + FX_Mul(mUnkC4, settings->ease);
+    mUnkB8.y = mUnkAC.y + FX_Mul(mUnkC8, settings->ease);
+    mUnkB8.z = FX_Mul(mUnkCC, settings->ease) + mUnkAC.z;
+    VecFx32 pos;
+    ((M3DScene *)mUnk90)->SetCameraTarget(&mUnkB8);
+    DinoCameraOrbit(&pos, mUnkB8, mUnkD8, mUnkD6, mUnkDC.v);
+    ((M3DScene *)mUnk90)->SetCameraPos(&pos);
+    ((M3DScene *)mUnk90)->SetFov(mUnkD4);
+}
+
+// The point in fixed point.
+static inline MFx32Point ToFx32Point(MPoint p) {
+    MFx32Point perm45(MFx32(p.x), MFx32(p.y));
+    return perm45;
+}
+
+// The camera setting a circle of the map has, if any.
+static inline DinoFieldMapCamera *GetCircleCamera(DinoFieldMapCircle *circle) {
+    if (0 == circle->unk00) {
+        return NULL;
+    }
+    return (DinoFieldMapCamera *) ((u8 *) circle + circle->unk00);
+}
+
+// Without tracking: the map's default camera setting, or the setting of the circle the focus is in, blended out to the
+// default between the circle's inner and outer radius.
+// NONMATCHING: stack slots still (the game's frame keeps a few more temporaries than ours; the first distance read
+// now matches — radius as a comparison operand after the sqrt).
+void DinoFieldCamera::IdleUnk0() {
+    DinoFieldMapCamera camera;
+    DinoFieldMapCamera *first = mField->GetMap()->GetCamera(0);
+    DinoFieldMapCamera def;
+    DinoFieldMapCircle *circle;
+    MFx32 inner;
+    def.x = first->x;
+    def.y = first->y;
+    def.z = first->z;
+    MFx32 outer;
+    MFx32 len;
+    def.scale = first->scale;
+    if (0 != mUnkFC) {
+        DinoFieldMapCircle *circle = mField->GetMap()->GetCircle(mUnkFC);
+        MFx32Point c = ToFx32Point(MPoint(circle->x, circle->y));
+        const MFx32 d = (mFocusPos - c).Length();
+        if (MFx32(circle->radius).v < d.v) {
+            mUnkFC = mField->GetMap()->FindCircle(mFocusPos);
+        }
+    } else {
+        mUnkFC = mField->GetMap()->FindCircle(mFocusPos);
+    }
+    if (0 == mUnkFC) {
+        int perm141 = def.z;
+        mUnk100 = def.x;
+        mUnk102 = def.y;
+        const int perm192 = (int) perm141;
+        mUnk104 = perm192;
+        mUnk108 = def.scale;
+        return;
+    }
+    circle = mField->GetMap()->GetCircle(mUnkFC);
+    MFx32Point center;
+    camera.x = GetCircleCamera(circle)->x;
+    camera.y = GetCircleCamera(circle)->y;
+    camera.z = GetCircleCamera(circle)->z;
+    camera.scale = GetCircleCamera(circle)->scale;
+    MPoint perm437(circle->x, circle->y);
+    center = ToFx32Point(perm437);
+    MFx32 perm676((int) circle->unk0C);
+    inner = perm676;
+    MFx32 s;
+    u32 perm337 = circle->radius;
+    MFx32 perm791(perm337);
+    outer = perm791;
+    len = (mFocusPos - center).Length();
+    if (len <= inner) {
+        u32 perm578 = camera.x;
+        mUnk100 = perm578;
+        mUnk102 = camera.y;
+        s32 perm439 = camera.z;
+        mUnk104 = perm439;
+        mUnk108 = camera.scale;
+        return;
+    }
+    const int perm729 = camera.z;
+    if (len > outer) {
+        mUnk100 = def.x;
+        mUnk102 = def.y;
+        mUnk104 = def.z;
+        mUnk108 = def.scale;
+        return;
+    }
+    s = MFx32(1) - (len - inner) / (outer - inner);
+    MFx32 t = MFx32(1) - s * s;
+    int perm271 = def.x;
+    int perm957 = camera.x;
+    mUnk100 = LerpAngle(perm271, perm957, t);
+    int perm731 = camera.y;
+    mUnk102 = LerpAngle(def.y, perm731, t);
+    int perm890 = def.z;
+    int perm490 = LerpAngle(perm890, perm729, t);
+    mUnk104 = perm490;
+    MFx32 perm953(1);
+    mUnk108 = camera.scale * (perm953 - t) + def.scale * t;
 }
 
 // After a map change: puts the camera on the ground under the focus, and sets the map's rotation and scale for where
@@ -307,7 +532,9 @@ void DinoFieldCamera::Idle() {
         return;
     }
     DinoFieldCharaModel *model = chara->GetModel();
-    mFocusPos.Set(model->pos.x, model->pos.y);
+    MFx32Point &pos = model->pos;
+    mFocusPos.x = pos.x;
+    mFocusPos.y = pos.y;
     SetUnk94(mFocusPos.x.v, 0x1000, mFocusPos.y.v);
     if (changed) {
         mUnkFC = 0;
@@ -352,8 +579,7 @@ void DinoFieldCameraMoveAnime::Apply(int step) {
                           mFrame);
 }
 
-// NONMATCHING: register allocation (the game keeps x in a register and spills the scale).
 void DinoFieldCamera::StartRotate(u16 x, u16 y, u16 z, u32 scale, u32 duration, u32 ease) {
     mUnkE8->Clear();
-    mUnkE8->AddTail(new DinoFieldCameraMoveAnime(this, mUnkD4, mUnkD6, mUnkD8, mUnkDC.v, x, y, z, scale, duration, ease));
+    mUnkE8->AddTail(new DinoFieldCameraMoveAnime(this, mUnkD4, mUnkD6, mUnkD8, mUnkDC, x, y, z, scale, duration, ease));
 }

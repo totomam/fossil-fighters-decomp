@@ -15,6 +15,13 @@
 // (The game calls dino_resource.cpp's copy.)
 template <> MResource<DinoMessageData>::MResource(std::string path);
 
+// (Emits the message resource's out-of-line constructor here, so it isn't the next function after a caller.)
+#pragma dont_inline on
+void DinoEventKasekiRockGetMessageAnchor(const std::string &path) {
+    MResource<DinoMessageData> messages(path);
+}
+#pragma dont_inline reset
+
 DinoEventKasekiRockGet::~DinoEventKasekiRockGet() {
 }
 
@@ -38,12 +45,12 @@ extern "C" struct {
     void (DinoEventKasekiRockGet::*StateSwap_0C)();
     u8 unk14[0x1C - 0x14];
     void (DinoEventKasekiRockGet::*StateReplace_1C)();
-    void (DinoEventKasekiRockGet::*func_02034ed8_24)();
-    void (DinoEventKasekiRockGet::*func_02034ed8_2C)();
+    void (DinoEventKasekiRockGet::*StateAnswered_24)();
+    void (DinoEventKasekiRockGet::*StateConfirmed_2C)();
     u8 unk34[0x3C - 0x34];
     void (DinoEventKasekiRockGet::*StateEnd_3C)();
-    u8 unk44[0x4C - 0x44];
-    void (DinoEventKasekiRockGet::*func_02034ed8_4C)();
+    void (DinoEventKasekiRockGet::*StateChosen_44)();
+    void (DinoEventKasekiRockGet::*StateChooseSwap_4C)();
     void (DinoEventKasekiRockGet::*StateEnd_54)();
     void (DinoEventKasekiRockGet::*StateStart_5C)();
     void (DinoEventKasekiRockGet::*StateStore_64)();
@@ -86,7 +93,6 @@ extern "C" const u32 data_0208a67c, data_0208a678;
 
 // The mode's message as a yes/no question (or a one-frame wait if it has none), naming the rocks: its last two lines are
 // the answers.
-// NONMATCHING: the game copies the size before scaling it for the answers' addresses (as KasekiRockFound's).
 MTask *DinoEventKasekiRockGet::CreateYesNo(u32 message) {
     u32 id = data_0208b260[mMode][message];
     if (id == (u32)-1) {
@@ -98,8 +104,8 @@ MTask *DinoEventKasekiRockGet::CreateYesNo(u32 message) {
     text = DinoReplaceTag(text, data_020bd370, mName);
     text = DinoReplaceTag(text, data_020bd378, mSwapName);
     std::vector<std::string> lines = MSplitString(text, '\n');
-    std::string yes(*(lines.end() - 2));
-    std::string no(*(lines.end() - 1));
+    std::string yes(*(lines.begin() + (u32)lines.size() - 2));
+    std::string no(*(lines.begin() + (u32)lines.size() - 1));
     lines.erase(lines.end() - 2, lines.end());
     text = MJoinStrings(lines, '\n');
     DinoCommonWindowYesNoDialog *dialog = new DinoCommonWindowYesNoDialog(text, &mAnswer);
@@ -124,15 +130,59 @@ void DinoEventKasekiRockGet::StateAskSwap() {
         mSerial.AddTail(CreateMessageBox(0));
     }
     mSerial.AddTail(CreateYesNo(1));
-    mState = data_020bd1f8.func_02034ed8_24;
+    mState = data_020bd1f8.StateAnswered_24;
 }
 
 void DinoEventKasekiRockGet::StateAnswered() {
     if (mAnswer != 0) {
-        mState = data_020bd1f8.func_02034ed8_4C;
+        mState = data_020bd1f8.StateChooseSwap_4C;
     } else {
         mState = data_020bd1f8.StateEnd_54;
     }
+}
+
+// NONMATCHING: the game puts the reallocating branch's tail at the end.
+template void std::__vec_deleter<std::string, std::allocator<std::string> >::assign<std::string *>(
+    std::string *first, std::string *last, Metrowerks::int2type<true>);
+
+// Lets the player choose the stored rock to swap out, with the mode's two questions.
+void DinoEventKasekiRockGet::StateChooseSwap() {
+    mSwapIndex = 0;
+    std::vector<std::string> texts;
+    texts.clear();
+    std::vector<std::string> lines;
+    std::string text;
+    std::string yes;
+    std::string no;
+    u32 id = data_0208b260[mMode][4];
+    const u8 *data = (const u8 *)mMessages.Get();
+    const u8 *entry = data + ((const u32 *)(data + ((const u32 *)data)[2]))[id];
+    text = (const char *)entry + ((const u32 *)entry)[1];
+    text = DinoReplaceTag(text, data_020bd370, mName);
+    lines = MSplitString(text, '\n');
+    yes = *(lines.begin() + (u32)lines.size() - 2);
+    no = *(lines.begin() + (u32)lines.size() - 1);
+    lines.erase(lines.end() - 2, lines.end());
+    text = MJoinStrings(lines, '\n');
+    texts.push_back(text);
+    texts.push_back(yes);
+    texts.push_back(no);
+    id = data_0208b260[mMode][5];
+    data = (const u8 *)mMessages.Get();
+    entry = data + ((const u32 *)(data + ((const u32 *)data)[2]))[id];
+    text = (const char *)entry + ((const u32 *)entry)[1];
+    text = DinoReplaceTag(text, data_020bd370, mName);
+    lines = MSplitString(text, '\n');
+    yes = *(lines.begin() + (u32)lines.size() - 2);
+    no = *(lines.begin() + (u32)lines.size() - 1);
+    lines.erase(lines.end() - 2, lines.end());
+    text = MJoinStrings(lines, '\n');
+    texts.push_back(text);
+    texts.push_back(yes);
+    texts.push_back(no);
+    mSerial.AddTail(new DinoEventKasekiRockGetContainerSelect(mEvent, (u32)&mSwapIndex, (u32)&mEntry,
+                                                              std::vector<std::string>(texts)));
+    mState = data_020bd1f8.StateChosen_44;
 }
 
 void DinoEventKasekiRockGet::StateChosen() {
@@ -147,7 +197,7 @@ void DinoEventKasekiRockGet::StateConfirmed() {
     if (mAnswer != 0) {
         mState = data_020bd1f8.StateEnd_04;
     } else {
-        mState = data_020bd1f8.func_02034ed8_2C;
+        mState = data_020bd1f8.StateConfirmed_2C;
     }
 }
 
@@ -204,9 +254,6 @@ typename basic_string<C, Traits, Alloc>::size_type basic_string<C, Traits, Alloc
 template string::size_type string::find(const string &str, string::size_type pos) const;
 }
 
-// NONMATCHING: the game puts the reallocating branch's tail at the end.
-template void std::__vec_deleter<std::string, std::allocator<std::string> >::assign<std::string *>(
-    std::string *first, std::string *last, Metrowerks::int2type<true>);
 
 MTask *DinoEventKasekiRockGetContainerSelect::CreateUi() {
     return new DinoUiContainerDropMenu(mArg0, mArg1, std::vector<std::string>(mNames));

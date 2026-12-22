@@ -13,9 +13,6 @@
 #include "game/view_status_effect_icon.h"
 #include "game/dino_battle_view_lifebar.h"
 
-DinoBattleViewCreature::~DinoBattleViewCreature() {
-}
-
 void CreatureMotion::Unk44(int arg) {
     switch (arg) {
     case 1:
@@ -243,9 +240,9 @@ extern "C" MPoint func_ov000_0216f4c0(int side, u32 kind, BOOL own);
 extern "C" void func_ov000_0216fcb8(DinoBattleViewCreature *creature, u32 id);
 
 // Sets up the creature's motions (the creature, its advantage mark), status icons, life bar and appearance.
-// NONMATCHING (97%): the game keeps a copy of unkB0 on the stack for the status icons (its frame is 8 bytes bigger).
-DinoBattleViewCreature::DinoBattleViewCreature(u8 id, DinoBattleViewPlayer *player, u32 unkAC, u32 unkB0, u32 unkB4,
-                                               DinoBattleSide::Creature entry, u32 level, MSmartOam *oam)
+// unkB0 is a const parameter: mwcc then reuses its first load (kept in a stack slot) for the status icons.
+DinoBattleViewCreature::DinoBattleViewCreature(u8 id, DinoBattleViewPlayer *player, u32 unkAC, const u32 unkB0,
+                                               u32 unkB4, DinoBattleSide::Creature entry, u32 level, MSmartOam *oam)
     : MProcess(NULL), mUnkA8(id), mUnkAC(unkAC), mUnkB0(unkB0), mUnkB4(unkB4), mEntry(entry), mUnkD8((u32)oam),
       mUnkDC((u32)player), mUnkF8(0), mLevel(level) {
     mCoordOffset.x = 0;
@@ -351,7 +348,6 @@ extern "C" void func_ov000_0216fd74(DinoBattleViewCreature *creature) {
 
 
 // Moves the creature (shuffling over, or sliding) and its advantage mark from one coordinate to another.
-// NONMATCHING: the game loads the mark offset first and keeps to.y in a register for the new coordinate.
 extern "C" MTask *func_ov000_0216ff18(DinoBattleViewCreature *creature, MPoint from, MPoint to, int frames, int ease,
                                        BOOL shuffle, int arg) {
     MParallelTaskSet *set = new MParallelTaskSet(TRUE);
@@ -361,10 +357,11 @@ extern "C" MTask *func_ov000_0216ff18(DinoBattleViewCreature *creature, MPoint f
         set->AddTail(creature->mMotion->CreateCoordAnime(from + creature->mCoordOffset, to + creature->mCoordOffset,
                                                          frames, ease));
     }
-    MPoint markOffset = data_ov000_02193030.markOffset;
-    set->AddTail(creature->mMotion140->CreateCoordAnime(MPoint(from.x + markOffset.x, from.y + markOffset.y),
-                                                        MPoint(to.x + markOffset.x, to.y + markOffset.y), frames, ease));
-    creature->mCoord = to;
+    int toY = to.y;
+    set->AddTail(creature->mMotion140->CreateCoordAnime(from + data_ov000_02193030.markOffset,
+                                                        MPoint(to.x, toY) + data_ov000_02193030.markOffset, frames, ease));
+    creature->mCoord.x = to.x;
+    creature->mCoord.y = toY;
     return set;
 }
 

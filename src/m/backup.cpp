@@ -1,5 +1,7 @@
 // Save memory devices.
 
+#pragma ipa file
+
 #include <string.h>
 #include "m/backup.h"
 #include "nitro/mi.h"
@@ -190,31 +192,44 @@ MBackupStorage::~MBackupStorage() {
     delete mDevice;
 }
 
+// (Resized through a helper, which gives the game's slot for resize's tag temporary under -ipa file.)
+template <class T> static inline void MResize(std::vector<T> &v, u32 n) {
+    v.resize(n);
+}
+
+// NONMATCHING: the inlined push_back's copy-construct tag and its sub_push_back tag take each other's byte slots
+// (also in DinoBattleView3D's constructor; no header or call shape found yet).
 void MBackupStorage::AddFile(u32 size, u32 copies) {
     File file;
     file.size = size;
     file.current = 0;
     file.serial = 0;
-    file.copies.resize(copies);
+    MResize(file.copies, copies);
     file.damaged = FALSE;
     mFiles.push_back(file);
 }
 
+// (Emitted before its caller, as in the game's order.)
+template void std::__vec_deleter<MBackupStorage::Region, std::allocator<MBackupStorage::Region> >::sub_push_back(
+    const MBackupStorage::Region &x, Metrowerks::int2type<true>);
+
 u32 MBackupStorage::AllocRegion(u32 size) {
-    u32 offset;
-    if (mRegions.size() == 0) {
-        offset = 0;
-    } else {
-        Region &last = mRegions[mRegions.size() - 1];
-        offset = mDevice->GetPageSize() * ((last.offset + last.size + mDevice->GetPageSize() - 1) / mDevice->GetPageSize());
-    }
     Region region;
+    region.offset = mRegions.size() == 0 ? 0 : mDevice->GetPageSize() * ((mRegions.back().offset + mRegions.back().size + mDevice->GetPageSize() - 1) / mDevice->GetPageSize());
     region.size = size;
-    region.offset = offset;
     u32 index = mRegions.size();
     mRegions.push_back(region);
     return index;
 }
+
+// The storage's vector members, in the game's order.
+template std::__vec_deleter<MBackupStorage::Region, std::allocator<MBackupStorage::Region> >::~__vec_deleter();
+template void std::__vec_deleter<MBackupStorage::File, std::allocator<MBackupStorage::File> >::sub_push_back(
+    const MBackupStorage::File &x, Metrowerks::int2type<false>);
+template std::__vec_deleter<MBackupStorage::File, std::allocator<MBackupStorage::File> >::~__vec_deleter();
+template void std::__vec_deleter<MBackupStorage::Copy, std::allocator<MBackupStorage::Copy> >::append(
+    size_t n, Metrowerks::int2type<true>);
+template std::__vec_deleter<MBackupStorage::Copy, std::allocator<MBackupStorage::Copy> >::~__vec_deleter();
 
 void MBackupStorage::Mount() {
     mMountTried = TRUE;
@@ -330,7 +345,7 @@ BOOL MBackupStorage::WriteFile(u32 file, const void *buf) {
     copy.serial = f.serial;
     u32 crc = 0xFFFFFFFF;
     MATHi_CRC32UpdateRev(&mCrcTable, &crc, &copy, 4);
-    MATHi_CRC32UpdateRev(&mCrcTable, &crc, buf, files[file].size);
+    MATHi_CRC32UpdateRev(&mCrcTable, &crc, buf, f.size);
     copy.crc = ~crc;
     if (WriteRegion(copy.dataRegion, buf) && WriteRegion(copy.headerRegion, &copy)) {
         return TRUE;

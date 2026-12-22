@@ -1,8 +1,13 @@
 // DinoUiKeyboard.
 
+// (Built with ipa file: the MPictureFile vector's append_realloc packs its tag bytes as the game's does only then.
+// The callees the game calls out of line are kept from inlining below.)
+#pragma ipa file
+
 // Derived destructors have their bases' destructor bodies inlined; auto-inlining the ones defined above does that.
 #pragma auto_inline on
 
+#include "game/dino_static_init.h"
 #include "m/input.h"
 #include "game/dino_sound.h"
 #include "game/dino_ui_keyboard_menu.h"
@@ -213,7 +218,7 @@ DinoUiSenryuMenu::~DinoUiSenryuMenu() {
     mFont128->Release();
 }
 
-extern "C" void func_ov007_02185d28(void *, u32);
+extern "C" void func_ov007_02185d28(DinoUiSenryuMenu *menu, int cur);
 
 SenryuMenuItem::~SenryuMenuItem() {
 }
@@ -299,7 +304,7 @@ DinoUiSenryuList::DinoUiSenryuList() : MProcess(NULL) {
 }
 
 void CurChangeTask::Execute() {
-    func_ov007_02185d28((void *)mUnk10, mUnk14);
+    func_ov007_02185d28((DinoUiSenryuMenu *)mUnk10, mUnk14);
     Exit();
 }
 
@@ -358,16 +363,6 @@ void DinoSenryuBackButton::OnDecide() {
 
 extern const int data_020899d4, data_020899e8, data_02089a1c;
 
-// Fades out and leaves.
-void DinoUiSenryuMenu::OnBackDecided() {
-    Deactivate();
-    mUnk11C->Exit();
-    MTask *fade, *exit;
-    exit = MTaskExitTransfer::Create(&(MTask &)*this);
-    fade = gLcd->mMain->mBright->CreateFadeOutToBlack(data_020899e8, data_020899d4);
-    GetSerial()->AddTail(new MTimer(data_02089a1c), fade, exit);
-}
-
 void DinoUiKeyboardMenuItem::OnDecide() {
     if (mMotion != NULL) {
         mTasks->Clear();
@@ -381,6 +376,17 @@ void DinoUiKeyboardMenuItem::OnDecide() {
     }
 }
 
+// Fades out and leaves.
+#pragma auto_inline off
+void DinoUiSenryuMenu::OnBackDecided() {
+    Deactivate();
+    mUnk11C->Exit();
+    MTask *fade, *exit;
+    exit = MTaskExitTransfer::Create(&(MTask &)*this);
+    fade = gLcd->mMain->mBright->CreateFadeOutToBlack(data_020899e8, data_020899d4);
+    GetSerial()->AddTail(new MTimer(data_02089a1c), fade, exit);
+}
+#pragma auto_inline on
 
 void DinoUiSenryuMenu::OnFocus(MMenuItem *item) {
     if (item != NULL) {
@@ -611,14 +617,27 @@ extern "C" void func_ov007_02182020(DinoUiKeyboardMenu *menu);
 extern const int data_020899bc, data_020899c8, data_020899e0;
 extern const u32 data_0208aa78, data_0208ac28, data_0208ac2c, data_0208ac58, data_0208ac68, data_0208ac6c, data_0208ac7c,
     data_0208ac80, data_0208ac84, data_0208ac88;
+// The keyboard's layout: the motions' paths, then the places of the back button and the page key.
+struct DinoUiKeyboardLayout {
+    const char *mPaths[13];     // 0x00: [4]/[7] the page arrows, [6] the back button, [8] the cursor
+    MPoint mBackPos;            // 0x34
+    u8 unk3C[0x54 - 0x3C];
+    MPoint mPageSize;           // 0x54: the page key's half size
+    u8 unk5C[0x64 - 0x5C];
+    MPoint mPagePos;            // 0x64
+};
 // The motions' paths (the cursor's is [8]) and the name's caption.
-extern "C" const char *const data_ov007_02190fa0[];
+extern "C" const DinoUiKeyboardLayout data_ov007_02190fa0;
 extern "C" const char data_ov007_02191854[];
 extern "C" const MPoint data_ov007_021911f0[][18];
 
 // Builds the keyboard for a player's name (mode 0) or a team's (mode 1): the name, padded with blanks to its
 // length, a character each, the cursor and the help, then starts loading the keyboard pictures.
-// NONMATCHING: scheduling only (the game reads gCurrentDisplay after copying each canvas's size).
+#pragma opt_common_subs off
+// (An explicit specialization, declared here and defined after OnStart, keeps it out of OnStart under ipa and puts
+// it right after OnStart, where the game has it.)
+template <> MTask *MCreateBgCallTask<KasekiPictCache>(KasekiPictCache *obj, void (KasekiPictCache::*func)(), int thread);
+
 void DinoUiKeyboardMenu::OnStart() {
     if (mMode == 0) {
         gLcd->GetTopDisplay()->mObj->Show();
@@ -642,17 +661,16 @@ void DinoUiKeyboardMenu::OnStart() {
     help->Enable();
     mParallel.AddTail(help);
     MFont *font;
-    int dx, dy;
+    MPoint offset;
     switch (mMode) {
     case 0: {
         mParallel.AddTail(new DinoGuideMessage(gDinoResource->GetText(data_0208ac2c)));
         help = new DinoHelpDummyItem(gCurrentDisplay, MRect(9, 10, 0xF6, 0x35), gDinoResource->GetText(data_0208ac6c));
         mHelp = help;
         mMaxLength = 8;
-        mCursor = new MMotion(data_ov007_02190fa0[8], mOam, 2, 1);
+        mCursor = new MMotion(data_ov007_02190fa0.mPaths[8], mOam, 2, 1);
         font = gDinoResource->CreateFont24(0, 10, 1);
-        dx = 6;
-        dy = 12;
+        offset = MPoint(6, 12);
         DinoPlayerData player;
         gDinoBackup->GetPlayer(&player, FALSE);
         if (mFlag) {
@@ -670,11 +688,10 @@ void DinoUiKeyboardMenu::OnStart() {
         mParallel.AddTail(new DinoGuideMessage(gDinoResource->GetText(data_0208ac28)));
         help = new DinoHelpDummyItem(gCurrentDisplay, MRect(9, 10, 0xF6, 0x35), gDinoResource->GetText(data_0208ac58));
         mHelp = help;
-        mCursor = new MMotion(data_ov007_02190fa0[8], mOam, 2, 1);
+        mCursor = new MMotion(data_ov007_02190fa0.mPaths[8], mOam, 2, 1);
         mMaxLength = 0x10;
         font = gDinoResource->CreateFont24(0, 10, 1);
-        dx = 6;
-        dy = 12;
+        offset = MPoint(6, 12);
         DinoTeam team;
         gDinoBackup->GetTeam(mArg, &team);
         mUnk19C = (const wchar_t *)team.name;
@@ -715,7 +732,7 @@ void DinoUiKeyboardMenu::OnStart() {
             new MObjCanvas(gCurrentDisplay, MPoint(0x18, 0x18), gDinoResource->GetUnkTable(), TRUE), font, 0);
         tasks->AddTail(mChars[i]);
         const MPoint &pos = data_ov007_021911f0[mMode][i];
-        mChars[i]->SetPosition(MPoint(pos.x - dx, pos.y - dy));
+        mChars[i]->SetPosition(pos - offset);
         mChars[i]->SetPriority(3);
         mChars[i]->Show();
     }
@@ -736,7 +753,245 @@ void DinoUiKeyboardMenu::OnStart() {
     mParallel.AddTail(mPictCache);
 }
 
-template MTask *MCreateBgCallTask(KasekiPictCache *obj, void (KasekiPictCache::*func)(), int thread);
+#pragma auto_inline off
+template <> MTask *MCreateBgCallTask<KasekiPictCache>(KasekiPictCache *obj, void (KasekiPictCache::*func)(), int thread) {
+    return new MBgCallTask0<KasekiPictCache>(obj, func, thread);
+}
+#pragma auto_inline on
+#pragma opt_common_subs reset
+
+struct DinoUiKeyboardOkLayout {
+    u32 unk00;
+    MPoint mOkSize;             // 0x04: the OK key's half size
+    u8 unk0C[0x2C - 0x0C];
+    MPoint mOkPos;              // 0x2C
+};
+extern "C" const DinoUiKeyboardOkLayout data_ov007_02191020;
+extern "C" const MPoint data_ov007_02190fd4;      // the back button's place
+extern "C" const MPoint data_ov007_02191130[3];   // each group of character keys' first place
+extern const u32 data_0208ac5c, data_0208ac50;    // the back button's help (player name, team name)
+extern const u32 data_0208ac64;                   // the page key's help
+extern const u32 data_0208ac60, data_0208ac54;    // the OK key's help (player name, team name)
+
+inline DinoKBBackButton::DinoKBBackButton(DinoUiKeyboardMenu *menu, MSmartOam *oam, MPoint pos, u32 textId)
+    : KeyboardMenuItem(6, 0, pos, menu) {
+    unkB8 = (u32)menu;
+    mTextId = textId;
+    mMotion = new MMotion(std::string(data_ov007_02190fa0.mPaths[6]), oam, 2, 1);
+    mMotion->Play(2, 0);
+    mMotion->SetPosition(data_ov007_02190fd4);
+    mMotion->SetPriority(3);
+    mMotion->Show();
+    mParallel.AddTail(mMotion);
+    DinoHelpItem::Enable();
+}
+
+static inline void DinoKBArrowMotions(DinoUiKeyboardMenuItem *item) {
+    if (item->mIndex >= 4) {
+        switch (item->mIndex) {
+        case 4:
+            item->mMotion = new MMotion(std::string(data_ov007_02190fa0.mPaths[4]),
+                                  ((DinoUiKeyboardMenu *)item->unk98)->GetOam(), 2, 1);
+            item->mMotion->Play(1, 0);
+            item->mMotion->SetPosition(item->mPos);
+            item->mMotion->SetPriority(2);
+            item->mMotion->Show();
+            item->mFrame = item->mMotion->GetFrame();
+            item->mParallel.AddTail(item->mMotion);
+            item->mTasks = new MSerialTaskSet(FALSE);
+            item->mParallel.AddTail(item->mTasks);
+            break;
+        case 5:
+            item->mMotion = new MMotion(std::string(data_ov007_02190fa0.mPaths[7]),
+                                  ((DinoUiKeyboardMenu *)item->unk98)->GetOam(), 2, 1);
+            item->mMotion->Play(1, 0);
+            item->mMotion->SetPosition(item->mPos);
+            item->mMotion->SetPriority(2);
+            item->mMotion->Show();
+            item->mFrame = item->mMotion->GetFrame();
+            item->mParallel.AddTail(item->mMotion);
+            item->mTasks = new MSerialTaskSet(FALSE);
+            item->mParallel.AddTail(item->mTasks);
+            break;
+        }
+    }
+    if (item->mIndex == 1 || item->mIndex == 2 || item->mIndex == 3 || item->mIndex == 6) {
+        item->DinoHelpItem::Enable();
+    } else {
+        item->DinoHelpItem::Disable();
+    }
+}
+
+static inline void DinoKBArrowMotionsDeep(DinoUiKeyboardMenuItem *item) {
+    DinoKBArrowMotions(item);
+}
+
+inline DinoUiKeyboardMenuItem::DinoUiKeyboardMenuItem(u32 index, u32 arg, MPoint pos, DinoUiKeyboardMenu *menu)
+    : KeyboardMenuItem(index, arg, pos, menu) {
+    mTextId = 0;
+    mFrame.left = mPos.x - 7;
+    mFrame.top = mPos.y - 7;
+    mFrame.right = mPos.x + 6;
+    mFrame.bottom = mPos.y + 6;
+    mMotion = NULL;
+    DinoKBArrowMotions(this);
+}
+
+inline DinoUiKeyboardMenuItem::DinoUiKeyboardMenuItem(u32 index, u32 arg, MPoint pos, DinoUiKeyboardMenu *menu,
+                                                      MPoint halfSize, u32 textId)
+    : KeyboardMenuItem(index, arg, pos, menu) {
+    mTextId = textId;
+    mFrame.left = mPos.x - halfSize.x;
+    mFrame.top = mPos.y - halfSize.y;
+    mFrame.right = mPos.x + halfSize.x;
+    mFrame.bottom = mPos.y + halfSize.y;
+    mMotion = NULL;
+    DinoKBArrowMotionsDeep(this);
+}
+
+static inline DinoUiKeyboardMenuItem *DinoNewKBItem(u32 index, u32 arg, const MPoint &pos, DinoUiKeyboardMenu *menu,
+                                                    const MPoint &halfSize, u32 textId) {
+    return new DinoUiKeyboardMenuItem(index, arg, pos, menu, halfSize, textId);
+}
+
+// Rebuilds the keyboard's menu items: the back button (for the mode), the character keys (three groups of 6 rows
+// of 5), the page and OK keys, the name's places, then the help's and the items' links.
+#pragma inline_max_size(2000)
+// NONMATCHING
+extern "C" void func_ov007_02182020(DinoUiKeyboardMenu *menu) {
+    u32 okText = 0;
+    menu->ClearItems();
+    menu->mBackButton = NULL;
+    MMenuItem *back = NULL;
+    menu->mUnkE8 = NULL;
+    switch (menu->mMode) {
+    case 0:
+        if (menu->mFlag == 1) {
+            menu->mBackButton = new DinoKBBackButton(menu, menu->GetOam(), data_ov007_02190fa0.mBackPos, data_0208ac5c);
+            back = menu->mBackButton;
+            menu->AddItem(back);
+        }
+        break;
+    case 1:
+        menu->mBackButton = new DinoKBBackButton(menu, menu->GetOam(), data_ov007_02190fa0.mBackPos, data_0208ac50);
+        back = menu->mBackButton;
+        menu->AddItem(back);
+        break;
+    }
+    menu->mBackHelp = static_cast<DinoKBBackButton *>(menu->mBackButton);
+    MMenuItem *keys[6][15];
+    for (int group = 0; group < 3; group++) {
+        for (int row = 0; row < 6; row++) {
+            for (int col = 0; col < 5; col++) {
+                MPoint pos(data_ov007_02191130[group].x + col * 14, data_ov007_02191130[group].y + row * 14);
+                keys[row][group * 5 + col] = new DinoUiKeyboardMenuItem(0, col + row * 5 + group * 30, pos, menu);
+                if (menu->mUnkE8 == NULL) {
+                    menu->mUnkE8 = keys[row][group * 5 + col];
+                }
+                menu->AddItem(keys[row][group * 5 + col]);
+            }
+        }
+    }
+    DinoUiKeyboardMenuItem *page =
+        DinoNewKBItem(2, 0, data_ov007_02190fa0.mPagePos, menu, data_ov007_02190fa0.mPageSize, data_0208ac64);
+    menu->AddItem(page);
+    menu->mPageHelp = page;
+    switch (menu->mMode) {
+    case 0:
+        okText = data_0208ac60;
+        break;
+    case 1:
+        okText = data_0208ac54;
+        break;
+    }
+    menu->mOkButton = DinoNewKBItem(3, 0, data_ov007_02191020.mOkPos, menu, data_ov007_02191020.mOkSize,
+                                                 okText);
+    menu->AddItem(menu->mOkButton);
+    menu->mOkHelp = static_cast<DinoUiKeyboardMenuItem *>(menu->mOkButton);
+    for (int i = 0; i < menu->mMaxLength; i++) {
+        DinoUiKeyboardHideMenuItem *place = new DinoUiKeyboardHideMenuItem(
+            menu->mMode == 2 ? 0xF0 : 0xF1, i, data_ov007_021911f0[menu->mMode][i], menu);
+        menu->AddItem(place);
+    }
+    menu->AddEntry((u32)menu->mHelp, 4, 0);
+    menu->AddEntry((u32)menu->mHelp, 2, (u32)menu->mKeysHelp);
+    menu->AddEntry((u32)menu->mHelp, 3, 0);
+    menu->AddEntry((u32)menu->mHelp, 1, 0);
+    menu->AddEntry((u32)menu->mKeysHelp, 4, (u32)menu->mHelp);
+    menu->AddEntry((u32)menu->mKeysHelp, 2, (u32)menu->mOkHelp);
+    menu->AddEntry((u32)menu->mKeysHelp, 3, 0);
+    menu->AddEntry((u32)menu->mKeysHelp, 1, 0);
+    menu->AddEntry((u32)menu->mPageHelp, 4, (u32)menu->mKeysHelp);
+    menu->AddEntry((u32)menu->mPageHelp, 2, 0);
+    menu->AddEntry((u32)menu->mPageHelp, 3, 0);
+    menu->AddEntry((u32)menu->mPageHelp, 1, (u32)menu->mOkHelp);
+    menu->AddEntry((u32)menu->mOkHelp, 4, (u32)menu->mKeysHelp);
+    menu->AddEntry((u32)menu->mOkHelp, 2, 0);
+    menu->AddEntry((u32)menu->mOkHelp, 3, (u32)menu->mPageHelp);
+    if (menu->mBackHelp != NULL) {
+        menu->AddEntry((u32)menu->mOkHelp, 1, (u32)menu->mBackHelp);
+    }
+    if (menu->mBackHelp != NULL) {
+        menu->AddEntry((u32)menu->mBackHelp, 4, (u32)menu->mKeysHelp);
+        menu->AddEntry((u32)menu->mBackHelp, 2, 0);
+        menu->AddEntry((u32)menu->mBackHelp, 3, (u32)menu->mOkHelp);
+        menu->AddEntry((u32)menu->mBackHelp, 1, 0);
+    }
+    for (int row = 0; row < 5; row++) {
+        for (int col = 0; col < 14; col++) {
+            menu->AddLink(keys[row][col], 1, keys[row][col + 1]);
+            menu->AddLink(keys[row][col], 2, keys[row + 1][col]);
+            menu->AddLink(keys[row][col + 1], 3, keys[row][col]);
+            menu->AddLink(keys[row + 1][col], 4, keys[row][col]);
+            menu->AddLink(keys[row + 1][col], 1, keys[row + 1][col + 1]);
+            menu->AddLink(keys[row + 1][col + 1], 3, keys[row + 1][col]);
+            menu->AddLink(keys[row][col + 1], 2, keys[row + 1][col + 1]);
+            menu->AddLink(keys[row + 1][col + 1], 4, keys[row][col + 1]);
+        }
+    }
+    for (int row = 0; row < 6; row++) {
+        menu->AddLink(keys[row][0], 3, keys[row][14]);
+        menu->AddLink(keys[row][14], 1, keys[row][0]);
+    }
+    menu->AddLink(keys[5][0], 2, page);
+    menu->AddLink(keys[5][1], 2, page);
+    menu->AddLink(keys[5][2], 2, page);
+    menu->AddLink(keys[5][3], 2, page);
+    menu->AddLink(page, 2, keys[0][0]);
+    for (int col = 4; col < 10; col++) {
+        menu->AddLink(keys[0][col], 4, menu->mOkButton);
+        menu->AddLink(keys[5][col], 2, menu->mOkButton);
+    }
+    menu->AddLink(menu->mOkButton, 2, keys[0][7]);
+    menu->AddLink(menu->mOkButton, 4, keys[5][7]);
+    menu->AddLink(keys[0][0], 4, page);
+    menu->AddLink(keys[0][1], 4, page);
+    menu->AddLink(keys[0][2], 4, page);
+    menu->AddLink(keys[0][3], 4, page);
+    menu->AddLink(page, 4, keys[5][0]);
+    menu->AddLink(page, 1, menu->mOkButton);
+    menu->AddLink(menu->mOkButton, 3, page);
+    if (back != NULL) {
+        for (int col = 10; col < 15; col++) {
+            menu->AddLink(keys[0][col], 4, back);
+            menu->AddLink(keys[5][col], 2, back);
+        }
+        menu->AddLink(menu->mOkButton, 1, back);
+        menu->AddLink(page, 3, back);
+        menu->AddLink(back, 1, page);
+        menu->AddLink(back, 3, menu->mOkButton);
+        menu->AddLink(back, 4, keys[5][14]);
+        menu->AddLink(back, 2, keys[0][14]);
+    } else {
+        for (int col = 10; col < 15; col++) {
+            menu->AddLink(keys[0][col], 4, menu->mOkButton);
+            menu->AddLink(keys[5][col], 2, menu->mOkButton);
+        }
+        menu->AddLink(menu->mOkButton, 1, page);
+        menu->AddLink(page, 3, menu->mOkButton);
+    }
+}
+#pragma inline_max_size reset
 
 MRect DinoUiKeyboardHideMenuItem::GetRect() {
     return GetFrame();
@@ -754,6 +1009,7 @@ MDisplay *DinoUiSenryuListHideMenuItem::GetDisplay() {
     return MProcess::GetDisplay();
 }
 
+#pragma auto_inline off
 MTask *DinoUiKeyboardMenu::CreateSetFocusTask(MMenuItem *item) {
     return new SetFocusTask(this, item);
 }
@@ -761,12 +1017,12 @@ MTask *DinoUiKeyboardMenu::CreateSetFocusTask(MMenuItem *item) {
 MTask *DinoUiKeyboardMenu::CreatePageChangeTask(u32 page) {
     return new PageChangeTask(this, page);
 }
+#pragma auto_inline on
 
 extern const int data_02089ac8, data_02089acc, data_02089ad0;
 
 // Keeps the name, without its trailing blanks, as the player's or the team's (a team's first name also fades the top
 // screen out), and fades out.
-// NONMATCHING: the two fade constants swap registers, as in OnBackDecided.
 void DinoUiKeyboardMenu::Finish() {
     BOOL fadeTop = FALSE;
     for (int i = mUnk19C.size() - 1; i >= 0; i--) {
@@ -808,7 +1064,8 @@ void DinoUiKeyboardMenu::Finish() {
         }
     }
     MParallelTaskSet *fades = new MParallelTaskSet(TRUE);
-    MBright *bright = gLcd->GetBottomDisplay()->mBright;
+    MDisplay *display = gLcd->GetBottomDisplay();
+    MBright *bright = display->mBright;
     fades->AddTail(bright->CreateFadeOutToBlack(data_02089acc, data_02089ac8));
     if (mMode == 0) {
         fades->AddTail(gLcd->GetTopDisplay()->mBright->CreateFadeOutToBlack(data_02089acc, data_02089ac8));
@@ -823,6 +1080,163 @@ void DinoUiKeyboardMenu::Finish() {
     GetSerial()->AddTail(new MTimer(data_02089ad0), fades, waitTask, exit);
 }
 
+// The poem list's pooled layout (anchor data_ov007_02191880).
+extern "C" struct {
+    u8 unk00[8];
+    const char *mFramePath;     // 0x08
+    const char *mMarkPath;      // 0x0C
+    const char *mPrevPath;      // 0x10: the page arrows
+    const char *mCursorPath;    // 0x14
+    u8 unk18[0x20 - 0x18];
+    const char *mNextPath;      // 0x20
+    const char *mBackPath;      // 0x24
+    u8 unk28[0x3C - 0x28];
+    MPoint mMarkOffset;         // 0x3C
+    u8 unk44[0x64 - 0x44];
+    MPoint mNameOffset;         // 0x64
+} data_ov007_02191880;
+extern "C" const MPoint data_ov007_021919ac[3];   // each poem's place
+extern "C" const MPoint data_ov007_021919c4[3];   // each line's place in a poem
+extern "C" const MRect data_ov007_02191a3c[3];    // each poem's frame
+extern "C" const MPoint data_ov007_021919b4;      // the cursor's place
+extern "C" const char data_ov007_02191e3c[];      // the title picture
+extern "C" const char data_ov007_02191e50[];      // the page number's font
+extern const u32 data_0208ac24, data_0208ac40, data_0208ac44;
+extern const int data_02089a18;
+
+// The poems saved in the records (three lines each, with the author and its flags), their labels, frames and
+// marks, the page number, the cursor and the help.
+// (opt_common_subs off makes the game's gCurrentDisplay read after each canvas size copy. The poem loop spells out
+// operator[]: its is_long tests materialize as bools as the game's do, and both reads share one `c << 1` byte
+// offset; the line slot is an explicit byte offset, and the canvas loop's locals are declared j, parallel, outer
+// for the game's spill slots.)
+#pragma opt_common_subs off
+void DinoUiSenryuMenu::OnStart() {
+    mParallel.AddTail(mUnk114 = new MParallelTaskSet, mUnk110 = new MParallelTaskSet, mUnk118 = new MSerialTaskSet);
+    mOam = new MSmartOam(0x28, 0, TRUE);
+    mParallel.AddTail(mOam);
+    MTextPicture *title = new MTextPicture(std::string(data_ov007_02191e3c), TRUE, false);
+    title->Show();
+    title->SetPriority(3);
+    mParallel.AddTail(title);
+    mParallel.AddTail(new DinoGuideMessage(std::string(gDinoResource->GetText(data_0208ac24))));
+    DinoHelpDummyItem *help = new DinoHelpDummyItem(gCurrentDisplay, MRect(0x15, 5, 0xF9, 0xA9),
+                                                    std::string(gDinoResource->GetText(data_0208ac44)));
+    help->Enable();
+    mParallel.AddTail(help);
+    help = new DinoHelpDummyItem(gCurrentDisplay, MRect(0x73, 0xB4, 0x8D, 0xBF),
+                                 std::string(gDinoResource->GetText(data_0208ac40)));
+    help->Enable();
+    mParallel.AddTail(help);
+    mFont120 = gDinoResource->CreateFont12(0, 1, 0);
+    mFont124 = gDinoResource->CreateFont12(0, 1, 0);
+    mFont128 = gDinoResource->CreateFont12(0, 1, 0);
+    mFont120->AddRef();
+    mFont124->AddRef();
+    mFont128->AddRef();
+    mCount = 0;
+    for (int j = 0; j < 42; j++) {
+        mEntries[j] = 0;
+    }
+    for (int i = 0; i < 42; i++) {
+        DinoBackupRecord record;
+        gDinoBackup->GetRecord(i, &record);
+        if (record.unk78) {
+            std::wstring text = MDecodeUtf8(std::string((const char *)record.data));
+            int line = 0;
+            u32 lineOff;
+            bool isLong;
+            int c;
+            for (c = 0, lineOff = 0; c < ((isLong = text.is_long()) == false ? text.mShort.size : text.mLong.size); c++) {
+                bool isShort = !isLong;
+                const wchar_t *buf = isShort ? text.mShort.buf : text.mLong.data;
+                u32 off = (u32)c << 1;
+                if (*(const wchar_t *)((const u8 *)buf + off) == L'\n') {
+                    lineOff += sizeof(std::wstring);
+                    line++;
+                } else {
+                    ((std::wstring *)((u8 *)mLineTexts[mCount] + lineOff))->push_back(
+                        *(const wchar_t *)((const u8 *)(isShort ? text.mShort.buf : text.mLong.data) + off));
+                }
+                if (line == 3) {
+                    break;
+                }
+            }
+            mUnk728[mCount] = (const wchar_t *)record.name;
+            mEntries[mCount] = (i << 8) | ((record.unk79 ? 2 : 0) | record.unk7a | 0x80);
+            mCount++;
+        }
+    }
+    if (mCount == 0) {
+        mCount = 1;
+    }
+    for (int o = 0; o < 3; o++) {
+        int j;
+        MTaskSet *parallel;
+        MTaskSet *outer = &mParallel;
+        for (j = 0; j < 3; j++) {
+            parallel = &mParallel;
+            mLines[o][j] = new MIndicator(
+                new MObjCanvas(gCurrentDisplay, MPoint(0xCC, 0xC),
+                               gDinoResource->GetUnkTable(), TRUE),
+                (&mFont120)[o], 0);
+            parallel->AddTail(mLines[o][j]);
+            mLines[o][j]->SetPosition(MPoint(data_ov007_021919c4[j].x - 6 + data_ov007_021919ac[o].x,
+                                                  data_ov007_021919c4[j].y - 6 + data_ov007_021919ac[o].y));
+            mLines[o][j]->SetPriority(3);
+            mLines[o][j]->Show();
+        }
+        mNames[o] = new MIndicator(new MObjCanvas(gCurrentDisplay, MPoint(0x30, 0xC),
+                                                  gDinoResource->GetUnkTable(), TRUE),
+                                   (&mFont120)[o], 0);
+        outer->AddTail(mNames[o]);
+        mNames[o]->SetPosition(MPoint(data_ov007_02191880.mNameOffset.x + data_ov007_021919ac[o].x,
+                                      data_ov007_02191880.mNameOffset.y + data_ov007_021919ac[o].y));
+        mNames[o]->SetPriority(3);
+        mNames[o]->Hide();
+        mMarks[o] = new MMotion(std::string(data_ov007_02191880.mMarkPath), mOam, 0, 1);
+        mMarks[o]->Play(1, 0);
+        mMarks[o]->SetPosition(MPoint(data_ov007_02191880.mMarkOffset.x + data_ov007_021919ac[o].x,
+                                      data_ov007_02191880.mMarkOffset.y + data_ov007_021919ac[o].y));
+        mMarks[o]->SetPriority(2);
+        mMarks[o]->Hide();
+        mUnk110->AddTail(mMarks[o]);
+        mFrames[o] = new MMotion(std::string(data_ov007_02191880.mFramePath), mOam, 0, 1);
+        mFrames[o]->Play(1, 0);
+        mFrames[o]->SetPosition(MPoint((data_ov007_02191a3c[o].right + data_ov007_02191a3c[o].left) / 2 - 6,
+                                       (data_ov007_02191a3c[o].bottom + data_ov007_02191a3c[o].top) / 2 + 4));
+        mFrames[o]->SetPriority(2);
+        mFrames[o]->Hide();
+        mUnk110->AddTail(mFrames[o]);
+    }
+    MFontSet *font = new MFontSet(std::string(data_ov007_02191e50), 0, 0, 0);
+    font->AddRef();
+    mPageText = new MIndicator(
+        new MObjCanvas(gCurrentDisplay, MPoint(0x20, 8), font->GetPalette(), TRUE), font,
+        0);
+    mParallel.AddTail(mPageText);
+    mPageText->SetPosition(MPoint(0x73, 0xB6));
+    mPageText->SetPriority(3);
+    mPageText->Show();
+    font->Release();
+    mCursor = new MMotion(std::string(data_ov007_02191880.mCursorPath), mOam, 0, 1);
+    ((MMotion *)mCursor)->Play(1, 0);
+    mCursor->SetPosition(data_ov007_021919b4);
+    mCursor->SetPriority(2);
+    mCursor->Show();
+    mUnk110->AddTail(mCursor);
+    func_ov007_02185d28(this, 0);
+    GetInput()->SetRepeat(0xF0, 0x1E, 10);
+    mSerial.AddTail(new MTimer(data_02089a18));
+    SenryuKeyCheckTask *keys = new SenryuKeyCheckTask(this);
+    keys->Suspend();
+    mParallel.AddTail(keys);
+    mSerial.AddTail(MTaskRunTransfer::Create(keys));
+    mUnk11C = keys;
+}
+#pragma opt_common_subs reset
+
+#pragma auto_inline off
 void DinoUiSenryuMenu::CheckKeys() {
     MSerialTaskSet *serial = &mSerial;
     if (serial->IsEmpty()) {
@@ -837,12 +1251,194 @@ void DinoUiSenryuMenu::CheckKeys() {
         }
     }
 }
+#pragma auto_inline on
+
+extern "C" const MPoint data_ov007_021918cc;      // the back button's place
+extern "C" const char data_ov007_02191e68[];      // ""
+extern "C" const char data_ov007_02191e6c[];      // the page number's format
+extern const u32 data_0208ac3c;                   // the back button's help
+
+inline DinoSenryuBackButton::DinoSenryuBackButton(DinoUiSenryuMenu *menu, MSmartOam *oam) : SenryuMenuItem(3, menu) {
+    unkAC = (u32)menu;
+    mTextId = data_0208ac3c;
+    mMotion = new MMotion(std::string(data_ov007_02191880.mBackPath), oam, 2, 1);
+    mMotion->Play(2, 0);
+    mMotion->SetPosition(data_ov007_021918cc);
+    mMotion->SetPriority(3);
+    mMotion->Show();
+    mParallel.AddTail(mMotion);
+    DinoHelpItem::Enable();
+    mFrame = mMotion->GetFrame();
+}
+
+// The menu's OAM (the menu item's owner).
+static inline MSmartOam *DinoSenryuOam(SenryuMenuItem *item) {
+    return item->GetMenu()->mOam;
+}
+
+// The page arrows' motions (only the arrows, 4 and 5, have motions; below 4 are the function keys).
+// (Its own inline under the ctor: each inline level reverses its temporaries' slot order, so two levels down the
+// strings and frames descend in source order as the game's do.)
+static inline void DinoSenryuArrowMotions(DinoUiSenryuMenuItem *item) {
+    if (item->mIndex >= 4) {
+        switch (item->mIndex) {
+        case 4:
+            item->mMotion = new MMotion(std::string(data_ov007_02191880.mPrevPath), DinoSenryuOam(item), 2, 1);
+            item->mMotion->Play(1, 0);
+            item->mMotion->SetPosition(item->mPos);
+            item->mMotion->SetPriority(2);
+            item->mMotion->SetAnchor(2);
+            item->mMotion->Show();
+            item->mFrame = item->mMotion->GetFrame();
+            item->mParallel.AddTail(item->mMotion);
+            item->DinoHelpItem::Disable();
+            break;
+        case 5:
+            item->mMotion = new MMotion(std::string(data_ov007_02191880.mNextPath), DinoSenryuOam(item), 2, 1);
+            item->mMotion->Play(1, 0);
+            item->mMotion->SetPosition(item->mPos);
+            item->mMotion->SetPriority(2);
+            item->mMotion->SetAnchor(2);
+            item->mMotion->Show();
+            item->mFrame = item->mMotion->GetFrame();
+            item->mParallel.AddTail(item->mMotion);
+            item->DinoHelpItem::Disable();
+            break;
+        }
+    }
+}
+
+inline DinoUiSenryuMenuItem::DinoUiSenryuMenuItem(u32 index, DinoUiSenryuMenu *menu, MPoint pos)
+    : SenryuMenuItem(index, menu) {
+    mPos = pos;
+    mTextId = 0;
+    mFrame.left = pos.x - 7;
+    mFrame.top = pos.y - 7;
+    mFrame.right = pos.x + 6;
+    mFrame.bottom = pos.y + 6;
+    mMotion = NULL;
+    DinoSenryuArrowMotions(this);
+}
+
+// Moves the cursor to the entry cur (wrapping around), and when that changes the page (or a rebuild is asked
+// for), fills the page's three poems and rebuilds the menu items and their links.
+#pragma inline_max_size(2000)
+extern "C" void func_ov007_02185d28(DinoUiSenryuMenu *menu, int cur) {
+    u32 count = menu->mCount;
+    cur = (cur + count) % count;
+    if (cur < 0) {
+        cur += count;
+    }
+    int pos = cur;
+    int page = pos / 3;
+    if (pos != menu->mUnk134) {
+        menu->mUnk134 = pos;
+        u32 row = menu->mUnk134 % 3;
+        MPoint cursor((data_ov007_02191a3c[row].right + data_ov007_02191a3c[row].left) / 2 - 6,
+                      (data_ov007_02191a3c[row].bottom + data_ov007_02191a3c[row].top) / 2 + 4);
+        menu->mCursor->SetPosition(cursor);
+    }
+    if (page != menu->mPage || menu->mUnk13C) {
+        menu->mPage = page;
+        menu->mUnk13C = FALSE;
+        menu->mSilentFocus = TRUE;
+        for (int i = 0; i < 3; i++) {
+            int entry = menu->mPage * 3 + i;
+            if (menu->mEntries[entry] & 0x80) {
+                if (menu->mEntries[entry] & 1) {
+                    (&menu->mFont120)[i]->SetShadowColor(4);
+                } else {
+                    (&menu->mFont120)[i]->SetShadowColor(1);
+                }
+                if (menu->mEntries[entry] & 2) {
+                    menu->mMarks[i]->Show();
+                } else {
+                    menu->mMarks[i]->Hide();
+                }
+                menu->mFrames[i]->Hide();
+                std::wstring *lines = menu->mLineTexts[entry];
+                for (int j = 0; j < 3; j++) {
+                    std::wstring line(lines[j]);
+                    menu->mLines[i][j]->SetText(std::string(data_ov007_02191e68));
+                    if (menu->mLines[i][j]->mState == MTask::STATE_RUN) {
+                        menu->mLines[i][j]->Execute();
+                    }
+                    menu->mLines[i][j]->SetText(std::wstring(line));
+                }
+                MPoint size = menu->mFont120->MeasureText(std::wstring(menu->mUnk728[entry]), 0, 0);
+                menu->mNames[i]->SetPosition(0xE5 - size.x, data_ov007_02191880.mNameOffset.y + data_ov007_021919ac[i].y);
+            } else {
+                for (int j = 0; j < 3; j++) {
+                    menu->mLines[i][j]->SetText(std::string(data_ov007_02191e68));
+                }
+                menu->mNames[i]->SetText(std::string(data_ov007_02191e68));
+                menu->mFrames[i]->Show();
+            }
+        }
+        char text[16];
+        OS_SPrintf(text, data_ov007_02191e6c, menu->mPage + 1, (menu->mCount + 2) / 3);
+        menu->mPageText->SetText(std::string(text));
+        menu->ClearItems();
+        MMenuItem *items[3];
+        items[0] = new DinoUiSenryuListHideMenuItem(0, menu, data_ov007_02191a3c[0]);
+        menu->AddItem(items[0]);
+        items[1] = new DinoUiSenryuListHideMenuItem(1, menu, data_ov007_02191a3c[1]);
+        menu->AddItem(items[1]);
+        items[2] = new DinoUiSenryuListHideMenuItem(2, menu, data_ov007_02191a3c[2]);
+        menu->AddItem(items[2]);
+        int last = -1;
+        for (int i = 0; i < 3; i++) {
+            if (menu->mEntries[page * 3 + i] & 0x80) {
+                items[i]->Enable();
+                last = i;
+            } else {
+                items[i]->Disable();
+            }
+        }
+        DinoSenryuBackButton *back = new DinoSenryuBackButton(menu, menu->mOam);
+        menu->AddItem(back);
+        menu->mBackButton = back;
+        if (menu->mCount > 3) {
+            menu->mPrevArrow = new DinoUiSenryuMenuItem(4, menu, MPoint(0xD0, 0xD0));
+            MMenuItem *arrow = menu->mPrevArrow;
+            menu->AddItem(arrow);
+            arrow->SetKeys(0x200);
+            arrow->SetNoFocus(TRUE);
+            menu->mNextArrow = new DinoUiSenryuMenuItem(5, menu, MPoint(0x30, 0xD0));
+            arrow = menu->mNextArrow;
+            menu->AddItem(arrow);
+            arrow->SetKeys(0x100);
+            arrow->SetNoFocus(TRUE);
+        }
+        menu->AddLink(items[0], 4, back);
+        if (last >= 1) {
+            menu->AddLink(items[0], 2, items[1]);
+            menu->AddLink(items[1], 4, items[0]);
+        }
+        if (last >= 2) {
+            menu->AddLink(items[1], 2, items[2]);
+            menu->AddLink(items[2], 4, items[1]);
+        }
+        menu->AddLink(back, 2, items[0]);
+        if (last >= 0) {
+            menu->AddLink(items[last], 2, back);
+            menu->AddLink(back, 4, items[last]);
+        }
+        menu->FocusItem(items[menu->mUnk134 % 3]);
+    }
+    if (menu->mPrevArrow != NULL && menu->mPrevArrow->mMotion != NULL) {
+        menu->mPrevArrow->mMotion->Play(1, 0);
+    }
+    if (menu->mNextArrow != NULL && menu->mNextArrow->mMotion != NULL) {
+        menu->mNextArrow->mMotion->Play(1, 0);
+    }
+}
+#pragma inline_max_size reset
 
 extern "C" const char data_ov007_02191e74[];
 extern const u32 data_0208ac74, data_0208ac34, data_0208ac78, data_0208ac38, data_0208ac70, data_0208ac30;
 
 // A poem: asks whether to mark it (or unmark it) or read it; the arrows turn the page.
-// NONMATCHING: the game adds the page offset and the item's index the other way round.
 void DinoUiSenryuMenu::OnDecide(MMenuItem *item) {
     if (item == NULL) {
         return;
@@ -855,7 +1451,8 @@ void DinoUiSenryuMenu::OnDecide(MMenuItem *item) {
     case 0:
     case 1:
     case 2: {
-        u32 index = mPage * 3 + ((SenryuMenuItem *)item)->mIndex;
+        u32 base = mPage * 3;
+        u32 index = base + ((SenryuMenuItem *)item)->mIndex;
         mSerial.AddTail(CreateCurChangeTask(index));
         if (!(mEntries[index] & 0x80)) {
             break;
@@ -943,15 +1540,15 @@ void DinoUiSenryuMenu::OnSubMenuChoice(u32 choice, u32 index) {
     }
 }
 
+#pragma auto_inline off
 MTask *DinoUiSenryuMenu::CreateCurChangeTask(u32 cur) {
     return new CurChangeTask(this, cur);
 }
 
-#pragma auto_inline off
 
 DinoUiSenryuMenu::DinoUiSenryuMenu() : MMenu(NULL, 0), mCursor(NULL), mPage(99), mUnk134(99) {
-    mUnk108 = 0;
-    mUnk10C = 0;
+    mPrevArrow = NULL;
+    mNextArrow = NULL;
     mBackButton = NULL;
 }
 
@@ -961,39 +1558,6 @@ template void std::__vec_deleter<MPictureFile, std::allocator<MPictureFile> >::s
 template std::wstring std::wstring::substr(std::wstring::size_type pos, std::wstring::size_type n) const;
 
 extern const int data_02089ac8, data_02089acc, data_02089ad0;
-
-// NONMATCHING: the two fade constants swap registers.
-void DinoUiKeyboardMenu::OnBackDecided() {
-    if (mMode == 0) {
-        DinoPlayerData player;
-        gDinoBackup->GetPlayer(&player, 0);
-        std::wstring name((const wchar_t *)player.name);
-        if (name.size() == 0) {
-            player.name[0] = mUnk1B4[0][0x1D];
-            player.name[1] = mUnk1B4[0][0x29];
-            player.name[2] = mUnk1B4[0][0xC];
-            player.name[3] = mUnk1B4[0][8];
-        }
-        mUnk19C = (const wchar_t *)player.name;
-        RefreshName();
-        gDinoBackup->SetPlayer(&player);
-    }
-    MParallelTaskSet *fades = new MParallelTaskSet(TRUE);
-    MBright *bright = gLcd->GetBottomDisplay()->mBright;
-    fades->AddTail(bright->CreateFadeOutToBlack(data_02089acc, data_02089ac8));
-    if (mMode == 0) {
-        fades->AddTail(gLcd->GetTopDisplay()->mBright->CreateFadeOutToBlack(data_02089acc, data_02089ac8));
-    }
-    mUnk158->Exit();
-    MTask *exit = MTaskExitTransfer::Create(&(MTask &)*this);
-    KasekiPictCache *cache = mPictCache;
-    cache->mStop = TRUE;
-    MTask *waitTask = MTaskSetWaitEmptyTask::Create(&cache->mSerial);
-    GetSerial()->AddTail(new MTimer(data_02089ad0), fades, waitTask, exit);
-}
-
-// Where the cursor goes for each place in the name, per mode.
-extern "C" const MPoint data_ov007_021911f0[][18];
 
 void DinoUiKeyboardMenu::RefreshName() {
     for (int i = mUnk19C.size(); i < mMaxLength; i++) {
@@ -1019,6 +1583,39 @@ void DinoUiKeyboardMenu::RefreshName() {
         mSerial.AddTail(mCursor->CreatePlayTransfer(1, 0));
     }
 }
+
+void DinoUiKeyboardMenu::OnBackDecided() {
+    if (mMode == 0) {
+        DinoPlayerData player;
+        gDinoBackup->GetPlayer(&player, 0);
+        std::wstring name((const wchar_t *)player.name);
+        if (name.size() == 0) {
+            player.name[0] = mUnk1B4[0][0x1D];
+            player.name[1] = mUnk1B4[0][0x29];
+            player.name[2] = mUnk1B4[0][0xC];
+            player.name[3] = mUnk1B4[0][8];
+        }
+        mUnk19C = (const wchar_t *)player.name;
+        RefreshName();
+        gDinoBackup->SetPlayer(&player);
+    }
+    MParallelTaskSet *fades = new MParallelTaskSet(TRUE);
+    MDisplay *display = gLcd->GetBottomDisplay();
+    MBright *bright = display->mBright;
+    fades->AddTail(bright->CreateFadeOutToBlack(data_02089acc, data_02089ac8));
+    if (mMode == 0) {
+        fades->AddTail(gLcd->GetTopDisplay()->mBright->CreateFadeOutToBlack(data_02089acc, data_02089ac8));
+    }
+    mUnk158->Exit();
+    MTask *exit = MTaskExitTransfer::Create(&(MTask &)*this);
+    KasekiPictCache *cache = mPictCache;
+    cache->mStop = TRUE;
+    MTask *waitTask = MTaskSetWaitEmptyTask::Create(&cache->mSerial);
+    GetSerial()->AddTail(new MTimer(data_02089ad0), fades, waitTask, exit);
+}
+
+// Where the cursor goes for each place in the name, per mode.
+extern "C" const MPoint data_ov007_021911f0[][18];
 
 extern const int data_020899f8, data_02089a84;
 
@@ -1066,3 +1663,36 @@ void DinoUiKeyboardMenu::OnIdle() {
     gLcd->GetBottomDisplay()->mWin->GetObjWindow()->SetTarget(0x1F);
     gLcd->GetBottomDisplay()->mWin->GetObjWindow()->Show();
 }
+
+// The file's static initialization (see dino_static_init.h).
+// NONMATCHING: scheduling (the game folds none of the origin subtractions and stores the origin later).
+extern "C" u32 data_ov007_02191980[];
+extern "C" u32 data_ov007_021919bc[];
+extern "C" u32 data_ov007_02191a00[];
+extern "C" u32 data_ov007_02191a4c[];
+extern "C" u32 data_ov007_02191a5c[];
+#pragma always_inline on
+static struct DinoUiKeyboardStaticInit {
+    DinoUiKeyboardStaticInit() {
+        DINO_POOL_NV(MPoint, data_ov007_02191880, 0x4c) = MPoint(128, 96);
+        DINO_POOL_NV(MPoint, data_ov007_02191880, 0x44) = MPoint(123, 120);
+        DINO_POOL_NV(MPoint, data_ov007_02191880, 0x54) = MPoint(133, 120);
+        DINO_POOL_NV(MPoint, data_ov007_02191880, 0x64) = MPoint(188, 43);
+        DINO_POOL_NV(MPoint, data_ov007_02191880, 0x3c) = MPoint(242, 16);
+        DINO_POOL_NV(MPoint, data_ov007_02191880, 0x34) = MPoint(0, 0);
+        DINO_POOL_NV(MPoint, data_ov007_02191980, 0x2c) =
+            DINO_POOL_NV(MPoint, data_ov007_02191880, 0x34) - MPoint(0, 2);
+        *(MPoint *) &data_ov007_021919b4 = MPoint(0, 56);
+        DINO_POOL_NV(MPoint, data_ov007_021919bc, 0) = MPoint(0, 114);
+        DINO_POOL_NV(MPoint, data_ov007_02191980, 0x44) = MPoint(34, 17) - DINO_POOL_NV(MPoint, data_ov007_02191880, 0x34);
+        DINO_POOL_NV(MPoint, data_ov007_02191980, 0x4c) = MPoint(34, 31) - DINO_POOL_NV(MPoint, data_ov007_02191880, 0x34);
+        DINO_POOL_NV(MPoint, data_ov007_02191980, 0x54) = MPoint(34, 45) - DINO_POOL_NV(MPoint, data_ov007_02191880, 0x34);
+        DINO_POOL_NV(MRect, data_ov007_02191a00, 0x3c) = MRect(21, 6, 249, 62);
+        DINO_POOL_NV(MRect, data_ov007_02191a4c, 0) = MRect(21, 64, 249, 120);
+        DINO_POOL_NV(MRect, data_ov007_02191a5c, 0) = MRect(21, 122, 249, 178);
+        DINO_POOL_NV(u32, data_ov007_02191980, 0x1c) = DINO_POOL_NV(u32, data_ov007_02191880, 0x1c);
+        DINO_POOL_NV(u32, data_ov007_02191980, 0x20) = DINO_POOL_NV(u32, data_ov007_02191880, 0x28);
+        DINO_POOL_NV(u32, data_ov007_02191980, 0x24) = DINO_POOL_NV(u32, data_ov007_02191880, 0x28);
+        DINO_POOL_NV(u32, data_ov007_02191980, 0x28) = DINO_POOL_NV(u32, data_ov007_02191880, 0x18);
+    }
+} sDinoUiKeyboardStaticInit;

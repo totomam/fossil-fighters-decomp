@@ -5,8 +5,7 @@
 // NONMATCHING: the constructors of DinoUiFieldMenuNumber, DinoUiFieldMenuFraction4 and DinoUiPartsTeamTech (the game
 // keeps this + i * 4 in a stack slot across the first string temporary's destructor), DinoUiFieldMenuNumber3,
 // DinoUiPartsNumber8, DinoUiPartsReviverName, DinoUiPartsRockName and DinoUiPartsTeamIndicator (the game loads
-// gCurrentDisplay after copying the canvas size), DinoUiPartsReviverName::SetCreature (the game takes the length
-// limit's address from its own literal) and DinoUiPartsKasekiButton::Setup (four stack slots in another order).
+// gCurrentDisplay after copying the canvas size).
 
 // Derived destructors have their bases' destructor bodies inlined; auto-inlining the ones defined above does that.
 #pragma auto_inline on
@@ -115,7 +114,8 @@ DinoUiFieldMenuNumber::DinoUiFieldMenuNumber(MSmartOam *oam, MPoint pos) : MProc
     for (int i = 0; i < 5; i++) {
         mDigits[i] = new MMotion(std::string(data_ov003_02160c60[28]), oam, 2, 1);
         mDigits[i]->Play(1, 0);
-        mDigits[i]->SetPosition(pos.x + i * 8, pos.y);
+        MPoint p = pos + MPoint(i * 8, 0);
+        mDigits[i]->SetPosition(p.x, p.y);
         mDigits[i]->SetPriority(2);
         mDigits[i]->Show();
         mParallel.AddTail(mDigits[i]);
@@ -303,10 +303,30 @@ struct DinoCreatureStats {
     int hp;         // 0x00
     int stats[5];   // 0x04
 };
-extern "C" DinoCreatureStats func_02030f38(const DinoCreatureStatsInput *info, BOOL fixed, fx32 fraction);
+extern "C" DinoCreatureStats func_02030f38(const DinoCreatureStatsInput *info, BOOL fixed, MFx32 fraction);
 
-// NONMATCHING: stack layout (the game's frame is one word bigger and puts the team below the creature).
+// The creature's level (as GetCreatureLevel, the sum declared before the cap).
+static inline u32 DinoTeamCreatureTotal(const DinoCreatureState &creature) {
+    if (creature.parts[0].level == 0) {
+        return 0;
+    }
+    u32 sum, max;
+    sum = creature.unk0_8 + (creature.parts[0].level + creature.parts[1].level + creature.parts[2].level +
+                             creature.parts[3].level);
+    max = kCreatureLevelLimits[0] * 11 + 50;
+    return std::min(max, sum);
+}
+
+static inline u32 DinoTeamCreatureLevel(const DinoCreatureState &creature) {
+    if (creature.parts[0].level == 0) {
+        return 0;
+    }
+    return (DinoTeamCreatureTotal(creature) - 50) / kCreatureLevelLimits[0] + 1;
+}
+
 void DinoUiPartsTeamInfo::SetTeam(u32 index) {
+    const DinoCreatureDef *def;
+    DinoCreatureState creature;
     DinoTeam team;
     gDinoBackup->GetTeam(index, &team);
     u32 i;
@@ -330,8 +350,6 @@ void DinoUiPartsTeamInfo::SetTeam(u32 index) {
     }
     for (int i = 0; i < 5; i++) {
         mTexts[i]->SetText(std::string(gDinoResource->GetCreatureText08(team.slots[i])));
-        const DinoCreatureDef *def;
-        DinoCreatureState creature;
         if (team.slots[i] != 0) {
             def = gDinoResource->GetCreatureDef(team.slots[i]);
             gDinoBackup->GetCreature(team.slots[i], &creature);
@@ -339,15 +357,15 @@ void DinoUiPartsTeamInfo::SetTeam(u32 index) {
             info.levels[0] = info.levels[1] = info.levels[2] = info.levels[3] = 0;
             MI_CpuFill8(&info, 0, sizeof(info));
             info.id = team.slots[i];
-            info.rank = GetCreatureLevel(creature);
+            info.rank = DinoTeamCreatureLevel(creature);
             info.levels[4] = creature.unk0_8;
             for (int j = 0; j < 4; j++) {
                 info.bonus[j] = creature.parts[j].unk12;
                 info.levels[j] = creature.parts[j].level;
             }
-            DinoCreatureStats stats = func_02030f38(&info, FALSE, 0);
+            DinoCreatureStats stats = func_02030f38(&info, FALSE, MFx32::FromRaw(0));
             mNumbers[i]->SetValue((u16)stats.hp);
-            mNumbers[5 + i]->SetValue((u16)GetCreatureLevel(creature));
+            mNumbers[5 + i]->SetValue((u16)DinoTeamCreatureLevel(creature));
         } else {
             mNumbers[i]->SetValue(0xFFFF);
             mNumbers[5 + i]->SetValue(0xFFFE);
@@ -362,7 +380,7 @@ void DinoUiPartsTeamInfo::SetTeam(u32 index) {
                 char path[256];
                 OS_SPrintf(path, "/motion/ui_reviver_medal/reviver_%03d.bin", team.slots[i]);
                 mMotions[i] = new MMotion(std::string(path), mOam, 2, 1);
-                if (GetCreatureLevel(creature) == 12) {
+                if (DinoTeamCreatureLevel(creature) == 12) {
                     mMotions[i]->Play(1, 0);
                 } else {
                     mMotions[i]->Play(2, 0);
@@ -549,6 +567,11 @@ DinoUiPartsKasekiButton::DinoUiPartsKasekiButton(MSmartOam *oam, MPoint pos, Din
     SetMode(2);
 }
 
+// (A non-member inline: the level loop's &mParallel takes the game's spill slot.)
+static inline MTaskSet *DinoKasekiButtonParallel(DinoUiPartsKasekiButton *button) {
+    return &button->mParallel;
+}
+
 void DinoUiPartsKasekiButton::Setup(MSmartOam *oam, DinoKasekiButtonInfo info) {
     mMotion = new MMotion(std::string(data_ov003_02161028[info.icon % 30]), oam, 2, 1);
     mMotion->Play(info.color + 1, 0);
@@ -573,7 +596,7 @@ void DinoUiPartsKasekiButton::Setup(MSmartOam *oam, DinoKasekiButtonInfo info) {
     u8 type = info.type;
     if (type == 3 || ((type == 1 || type == 2) && info.level >= 125)) {
         mBadge = new MMotion(std::string(data_ov003_02160c60[26]), oam, 0, 1);
-        if (type == 3) {
+        if (info.type == 3) {  // (re-read: one use fewer for the type local, which the game spills first)
             mBadge->Play(3, 0);
         } else {
             mBadge->Play(4, 0);
@@ -585,12 +608,13 @@ void DinoUiPartsKasekiButton::Setup(MSmartOam *oam, DinoKasekiButtonInfo info) {
         mParallel.AddTail(mBadge);
     } else if (type == 1 || type == 2 || type == 5) {
         for (int i = 0; i < 4; i++) {
+            MTaskSet *parallel = DinoKasekiButtonParallel(this);
             mLevel[i] = new MMotion(std::string(data_ov003_02160c60[6]), oam, 0, 1);
             mLevel[i]->SetPosition(mPos.Offset(i * 8 - 14, 16));
             mLevel[i]->SetPriority(2);
             mLevel[i]->GetUnit()->SetMode(1);
             mLevel[i]->Show();
-            mParallel.AddTail(mLevel[i]);
+            parallel->AddTail(mLevel[i]);
         }
         mLevel[3]->SetPosition(MPoint(mPos.x + 9, mPos.y + 15));
         int level = info.level;
@@ -855,13 +879,19 @@ DinoUiPartsReviverName::DinoUiPartsReviverName() : MProcess(NULL) {
 }
 #pragma opt_common_subs reset
 
+// std::min on a pooled operand: its value read through the pool, the operand returned by its own symbol.
+extern "C" const u8 data_ov003_02160c62;
+static inline const u8 &DinoMinPooled(const u8 &a, const u8 &b, const u8 &bNamed) {
+    return b < a ? bNamed : a;
+}
+
 void DinoUiPartsReviverName::SetCreature(u32 id) {
     std::string name(gDinoResource->GetCreatureText08(id));
     mText->SetText(std::string(name));
     MPoint size = mFont->MeasureText(name, 0, 0);
     u8 length = (size.x + 7) / 8;
-    // The longest plate (16 letters) is a constant in the file's data.
-    mLength = std::min(length, ((const u8 *)data_ov003_02160c60)[2]);
+    // The longest plate (16 letters) is a constant in the file's data (pooled at data_ov003_02160c60 + 2).
+    mLength = DinoMinPooled(length, ((const u8 *)data_ov003_02160c60)[2], data_ov003_02160c62);
     mMotion->Hide();
     mText->Hide();
     mLeft = mLength + 15;
@@ -1025,19 +1055,18 @@ void DinoUiFieldMenuFraction4::SetPriority(int priority) {
 
 // The file's static initialization (see dino_static_init.h).
 extern "C" u32 data_ov003_02160de0[];
-extern "C" u32 data_ov003_02160d60[];
 extern "C" u32 data_ov003_02160fe0[];
 extern "C" u32 data_ov003_02161060[];
 extern "C" u32 data_ov003_02160ee0[];
-// NONMATCHING: two stores of reused constants are scheduled one instruction later.
+// (One pool: the words past its first 0x80 bytes go through the same anchor, so the stores schedule as the game's.)
 static struct DinoUiFieldMenuFractionStaticInit {
     DinoUiFieldMenuFractionStaticInit() {
         DINO_POOL_WORD(data_ov003_02160de0, 0x14) = 128;
         DINO_POOL_WORD(data_ov003_02160de0, 0x18) = 176;
         DINO_POOL_WORD(data_ov003_02160ce0, 0x3c) = 8;
         DINO_POOL_WORD(data_ov003_02160ce0, 0x40) = 150;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x14) = 64;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x18) = 112;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0x94) = 64;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0x98) = 112;
         s32 dup = ((s32 *)&data_ov003_02160c60)[0x60 / 4];
         DINO_POOL_WORD(data_ov003_02160fe0, 0x48) = dup;
         DINO_POOL_WORD(data_ov003_02160fe0, 0x4c) = dup;
@@ -1073,28 +1102,28 @@ static struct DinoUiFieldMenuFractionStaticInit {
         DINO_POOL_WORD(data_ov003_02160ce0, 0x60) = 176;
         DINO_POOL_WORD(data_ov003_02160ce0, 0x54) = 0;
         DINO_POOL_WORD(data_ov003_02160ce0, 0x58) = 178;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x1c) = 35;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x20) = 3;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0x9c) = 35;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xa0) = 3;
         DINO_POOL_WORD(data_ov003_02160ce0, 0x64) = 178;
         DINO_POOL_WORD(data_ov003_02160ce0, 0x68) = 33;
         DINO_POOL_WORD(data_ov003_02160de0, 0xc) = 178;
         DINO_POOL_WORD(data_ov003_02160de0, 0x10) = 70;
         DINO_POOL_WORD(data_ov003_02160ce0, 0x6c) = 178;
         DINO_POOL_WORD(data_ov003_02160ce0, 0x70) = 102;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x74) = 178;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x78) = 136;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xf4) = 178;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xf8) = 136;
         DINO_POOL_WORD(data_ov003_02160ce0, 0x74) = 178;
         DINO_POOL_WORD(data_ov003_02160ce0, 0x78) = 153;
         DINO_POOL_WORD(data_ov003_02160ce0, 0x7c) = 213;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x0) = 33;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x4) = 213;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x8) = 70;
-        DINO_POOL_WORD(data_ov003_02160d60, 0xc) = 213;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x10) = 102;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0x80) = 33;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0x84) = 213;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0x88) = 70;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0x8c) = 213;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0x90) = 102;
         DINO_POOL_WORD(data_ov003_02160ce0, 0x44) = 213;
         DINO_POOL_WORD(data_ov003_02160ce0, 0x48) = 136;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x64) = 213;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x68) = 153;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xe4) = 213;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xe8) = 153;
         DINO_POOL_WORD(data_ov003_02160f60, 0x78) = 178;
         DINO_POOL_WORD(data_ov003_02160f60, 0x7c) = 33;
         DINO_POOL_WORD(data_ov003_02160fe0, 0x0) = 178;
@@ -1117,14 +1146,14 @@ static struct DinoUiFieldMenuFractionStaticInit {
         DINO_POOL_WORD(data_ov003_02160fe0, 0x44) = 153;
         DINO_POOL_WORD(data_ov003_02160de0, 0x4) = 53;
         DINO_POOL_WORD(data_ov003_02160de0, 0x8) = 34;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x6c) = 53;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x70) = 71;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x24) = 53;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x28) = 103;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x54) = 54;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x58) = 138;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x5c) = 54;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x60) = 155;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xec) = 53;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xf0) = 71;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xa4) = 53;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xa8) = 103;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xd4) = 54;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xd8) = 138;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xdc) = 54;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xe0) = 155;
         DINO_POOL_WORD(data_ov003_02160f60, 0x0) = 53;
         DINO_POOL_WORD(data_ov003_02160f60, 0x4) = 34;
         DINO_POOL_WORD(data_ov003_02160f60, 0x8) = 53;
@@ -1135,16 +1164,16 @@ static struct DinoUiFieldMenuFractionStaticInit {
         DINO_POOL_WORD(data_ov003_02160f60, 0x1c) = 138;
         DINO_POOL_WORD(data_ov003_02160f60, 0x20) = 54;
         DINO_POOL_WORD(data_ov003_02160f60, 0x24) = 155;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x4c) = 32;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x50) = 40;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x3c) = 32;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x40) = 77;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x44) = 32;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x48) = 109;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x2c) = 92;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x30) = 229;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x34) = 92;
-        DINO_POOL_WORD(data_ov003_02160d60, 0x38) = 246;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xcc) = 32;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xd0) = 40;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xbc) = 32;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xc0) = 77;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xc4) = 32;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xc8) = 109;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xac) = 92;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xb0) = 229;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xb4) = 92;
+        DINO_POOL_WORD(data_ov003_02160ce0, 0xb8) = 246;
         DINO_POOL_WORD(data_ov003_02160f60, 0x28) = 32;
         DINO_POOL_WORD(data_ov003_02160f60, 0x2c) = 40;
         DINO_POOL_WORD(data_ov003_02160f60, 0x30) = 32;

@@ -28,8 +28,10 @@ public:
 #else
     virtual ~DinoCommonLive() {}
 #endif
+    // Says the highest-priority line whose conditions hold (a random one of the ties if mUnkD1), then counts down
+    // until it closes.
     virtual void Idle();
-    virtual void Open() = 0;
+    virtual void Open(const char *text) = 0;
     virtual void Signal(u32 id);
     virtual void Close() = 0;
     virtual void ShowTutorial(MDisplay *display, const char *text) = 0;
@@ -43,19 +45,24 @@ public:
     void SetUnkB8(int index, void *value);
     // Whether either flag vector has the flag.
     BOOL IsFlagSet(u32 flag) {
+        BOOL set = TRUE;
         u32 mask = 1 << (flag & 7);
-        u32 i = flag >> 3;
-        return (mUnkA0.mBytes[i] & mask) || (mUnkAC.mBytes[i] & mask);
+        if (!(mUnkA0.mBytes[flag >> 3] & mask)) {
+            if (!(mUnkAC.mBytes[flag >> 3] & mask)) {
+                set = FALSE;
+            }
+        }
+        return set;
     }
-    // Whether a line's condition holds: two variables compared (0-5), a variable and a constant (6-11), or the
-    // flags (12: all set, 13: any set, 14: none set, 15: not all set).
+    // Whether a line's condition holds: the flags (0: all set, 1: any set, 2: none set, 3: not all set), two
+    // variables compared (4-9), or a variable and a constant (10-15).
     BOOL CheckCondition(const struct DinoCommonLiveCondition *cond);
     void SetUnkD2(u8 value);
     u8 GetUnkD2();
     void RefreshEntries();
 
     MResource<DinoCommonLiveData> mData;    // 0x74
-    MResource<DinoCommonLiveData> mData2;   // 0x84
+    MResource<struct DinoMessageData> mMessages; // 0x84: the messages of the line last said
     std::vector<DinoCommonLiveEntry> mUnk94;    // 0x94: one per line
     MBitVector mUnkA0;                  // 0xA0
     MBitVector mUnkAC;                  // 0xAC

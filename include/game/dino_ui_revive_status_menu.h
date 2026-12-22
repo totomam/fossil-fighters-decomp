@@ -22,13 +22,17 @@ class MTextPicture;
 class DinoUiReviveStatusMenuItem;
 class DinoUiReviveStatusParts : public MProcess {
 public:
-    DinoUiReviveStatusParts(MSmartOam *oam, MPoint pos, BOOL flag, u32 level, u32 part);
+    DinoUiReviveStatusParts(MSmartOam *oam, MPoint pos, u8 flag, u32 level, u32 part);
     virtual ~DinoUiReviveStatusParts();
     virtual void Idle();
 
-    u32 mUnk74[5];      // 0x74
-    std::string mText;  // 0x88
-    u8 unk94[4];
+    MSmartOam *mOam;                    // 0x74
+    MPoint mPos;                        // 0x78: the part's motion
+    class DinoUiReviveStatusDigit *mLevel;  // 0x80: the part's level
+    MMotion *mMotion;                   // 0x84: the part
+    std::string mText;                  // 0x88: the motion's path
+    u8 mFlip;                           // 0x94
+    u8 mUnk95;                          // 0x95
 };
 
 class DinoUiRvInformation;
@@ -48,11 +52,14 @@ public:
     void OnBackDecided();
     void SetPage(u8 page);
     void SetTab(u8 tab);
+    void RefreshTab();
     // Fades out (to white, or black) and exits, stopping the music first if it should.
     // Fades both screens in (from white, or black).
     void FadeIn();
     void Leave();
     // Says which attacks the revive taught the creature (if any).
+    void PlayLevelUpEffect();
+    void ShowStatChanges();
     void ShowLearnedAttacks();
 
     u8 unkB3[1];
@@ -76,7 +83,7 @@ public:
     MResource<DinoKasekiDefs> mKasekiDefs;  // 0x124
     DinoHelpDummyItem *mHelp134;    // 0x134
     DinoHelpDummyItem *mHelp138;    // 0x138
-    u8 unk13C[0x160 - 0x13C];
+    DinoHelpDummyItem *mPageHelps[9];   // 0x13C: the page's help areas
 };
 
 class DinoUiReviveStatusLoop : public MProcess {

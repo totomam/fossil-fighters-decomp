@@ -1,4 +1,4 @@
-// DinoCleaning: the fossil cleaning scene, with DinoCleaningKasekiRock and DinoCleaningLive.
+// DinoCleaning: the fossil cleaning scene, with DinoCleaningLive.
 
 #include <algorithm>
 #include "m/lcd.h"
@@ -17,6 +17,7 @@
 #include "m/smart_oam.h"
 #include "m/blend.h"
 #include "game/dino_cleaning_paper.h"
+#include "game/dino_se_motion.h"
 #include "game/dino_cleaning_report.h"
 #include "m/bright.h"
 #include "game/dino_cleaning_kaseki_rock_xray_blend_manager.h"
@@ -36,174 +37,26 @@
 #include "m/window.h"
 #include <stdio.h>
 #include "game/dino_static_init.h"
+#include "game/dino_cleaning_drill.h"
+#include "game/dino_cleaning_hammer.h"
+#include "game/dino_cleaning_xray.h"
+#include "game/dino_cleaning_blower.h"
+#include "m/bg.h"
+#include "m/obj.h"
 
 #pragma auto_inline off
 
-DinoCleaningKasekiRock::~DinoCleaningKasekiRock() {
+// Minus half of how much bigger than the screen size is (to centre it). (The volatile reads keep the game's load
+// order, y before x; the plain `MPoint(-d.x / 2, -d.y / 2)` of `size - MPoint(256, 192)` matches only under ipa.)
+static inline MPoint DinoCentreBack(const MPoint &size) {
+    const volatile int *p = &size.x;
+    int h = p[1];
+    int w = p[0];
+    return MPoint(-(w - 256) / 2, -(h - 192) / 2);
 }
 
-DinoCleaningKasekiRockXrayBlendManager::~DinoCleaningKasekiRockXrayBlendManager() {
-}
-
-DinoCleaningRock *DinoCleaningKasekiRock::GetRock8C() {
-    return mRock8C;
-}
-
-DinoCleaningRock *DinoCleaningKasekiRock::GetRock90() {
-    return mRock90;
-}
-
-u8 DinoCleaningKasekiRock::GetUnk4B8() {
-    return mUnk4B8;
-}
-
-BOOL DinoCleaningKasekiRock::IsCellClear(int row, int col) {
-    if (mRock90->IsCellClear(row, col) && mRock8C->IsCellClear(row, col)) {
-        return TRUE;
-    }
-    return FALSE;
-}
-
-s32 DinoCleaningKasekiRock::GetCellLayer(int row, int col) {
-    if (mRock90->IsCellClear(row, col)) {
-        return mRock8C->GetCellLayer(row, col);
-    }
-    return mRock90->GetCellLayer(row, col) + 3;
-}
-
-DinoCleaningRock *DinoCleaningKasekiRock::GetTopRock(int row, int col) {
-    if (!mRock90->IsCellClear(row, col)) {
-        return mRock90;
-    }
-    if (mRock8C->IsCellClear(row, col)) {
-        return NULL;
-    }
-    return mRock8C;
-}
-
-MFx32 DinoCleaningKasekiRock::GetRatio() {
-    return MFx32(100) * MFx32(mUnk9C) / MFx32(mUnk98);
-}
-
-MFx32 DinoCleaningKasekiRock::GetRatio(int index) {
-    return MFx32(100) * MFx32(mUnkA0[index]) / MFx32(mUnk98);
-}
-
-void DinoCleaningKasekiRock::Idle() {
-    (this->*mState)();
-}
-
-void DinoCleaningKasekiRock::Finish() {
-    mXray->Exit();
-    mUnk88->Exit();
-    mUnk88 = NULL;
-    mView->DestroyOam();
-    mView->LoadPalettes();
-    GetDisplay()->mBlend->Reset();
-    GetDisplay()->mBright->Reset();
-}
-
-// NONMATCHING: the game reads the size through the returned temporary's address (an inline helper?).
-void DinoCleaningKasekiRock::SetOffsetAll(MPoint offset) {
-    MPoint pos;
-    MPoint size = mUnk80->GetSize();
-    pos.x = -(size.x - 256) / 2 + offset.x;
-    pos.y = -(size.y - 192) / 2 + offset.y;
-    mUnk80->SetPosition(pos);
-    mOam->SetOffset(MPoint(-offset.x, -offset.y));
-    mUnk88->SetPosition(offset);
-    mView->SetPosition(offset);
-}
-
-// NONMATCHING: as SetOffsetAll.
-void DinoCleaningKasekiRock::SetOffset(MPoint offset) {
-    MPoint pos;
-    MPoint size = mUnk80->GetSize();
-    pos.x = -(size.x - 256) / 2 + offset.x;
-    pos.y = -(size.y - 192) / 2 + offset.y;
-    mUnk80->SetPosition(pos);
-    mOam->SetOffset(MPoint(-offset.x, -offset.y));
-}
-
-BOOL DinoCleaningKasekiRock::IsViewUnkD9E0Zero() {
-    return mView->IsUnkD9E0Zero();
-}
-
-// The rock's playing area.
-extern "C" struct {
-    u8 unk00[0x44];
-    MRect mBounds;      // 0x44
-} data_ov002_02165854;
-extern "C" void func_ov002_0215a7b4(DinoCleaningImageView *view);
-
-// Knocks out the top rock's cells left with no top rock around them (where either rock is through already), then
-// refreshes the view.
-// NONMATCHING: 99.97%, the game's second test branches past the "i = 0" it shares with the first.
-extern "C" void func_ov002_0215fdec(DinoCleaningKasekiRock *rock) {
-    for (int col = data_ov002_02165854.mBounds.left; col < data_ov002_02165854.mBounds.right; col++) {
-        for (int row = data_ov002_02165854.mBounds.top; row < data_ov002_02165854.mBounds.bottom; row++) {
-            if (rock->mRock90->GetCellLayer(col, row) == 0 || rock->mRock8C->GetCellLayer(col, row) == 0) {
-                for (u32 i = 0; i < 6; i++) {
-                    MPoint n = GetNeighbour(MPoint(col, row), i);
-                    if (rock->mRock90->GetCellLayer(n.x, n.y) != 0) {
-                        goto next;
-                    }
-                }
-                rock->mRock90->Hit(col, row, MFx32(1));
-                ((DinoCleaningImageView *)rock->mUnk88)->GetImage(1)->SetCellLayer(col, row,
-                                                                                    rock->mRock90->GetCellLayer(col, row));
-            }
-        next:;
-        }
-    }
-    func_ov002_0215a7b4(rock->mView);
-}
-
-MFx32 DinoCleaningKasekiRock::GetDirtRatio() {
-    return mView->GetDirtRatio();
-}
-
-
-// Hits the cell: the top rock takes the power, and what breaks through (less the decay, scaled) hits the rock below;
-// then the images show the new layers.
-// NONMATCHING: 97%, the game's frame has one more temporary (a copy of what's left after the first hit).
-void DinoCleaningKasekiRock::Hit(int row, int col, MFx32 power, MFx32 scale, MFx32 decay) {
-    if (mUnk4B8) {
-        return;
-    }
-    MFx32 left = mRock90->Hit(row, col, power);
-    if (left != power) {
-        left = std::max(MFx32(0), left - decay);
-    }
-    power = left;
-    mRock8C->Hit(row, col, power * scale);
-    if (mUnk4A0 != 1) {
-        ((DinoCleaningImageView *)mUnk88)->GetImage(0)->SetCellLayer(row, col, mRock8C->GetCellLayer(row, col));
-        return;
-    }
-    ((DinoCleaningImageView *)mUnk88)->GetImage(0)->SetCellLayer(row, col, mRock8C->GetCellLayer(row, col));
-    ((DinoCleaningImageView *)mUnk88)->GetImage(1)->SetCellLayer(row, col, mRock90->GetCellLayer(row, col));
-}
-
-void DinoCleaningKasekiRock::CountCells() {
-    u32 i;
-    int col;
-
-    mUnk9C = 0;
-    for (i = 0; i < 4; i++) {
-        mUnkA0[i] = 0;
-    }
-    for (col = 0; col < 28; col++) {
-        int row;
-        for (row = 0; row < 36; row++) {
-            if (!mRock8C->GetImage()->GetMask(row, col) &&
-                !mRock8C->GetImage()->GetLayer(1)->mCells410[row][col] && !mRock90->GetCellLayer(row, col)) {
-                mUnk9C++;
-                mUnkA0[mRock8C->GetCellLayer(row, col)]++;
-            }
-        }
-    }
-}
+// (In the kaseki rock's file.)
+extern "C" void func_ov002_0215fdec(DinoCleaningKasekiRock *rock);
 
 // NONMATCHING: the members' destructors are missing (the member layout isn't known yet).
 // Puts both screens back the way the field wants them.
@@ -270,32 +123,26 @@ void DinoCleaning::OnPreLoop() {
     }
 }
 
-void DinoCleaningKasekiRockXrayBlendManager::Idle() {
-    (this->*mState)();
-}
-
 // The scene's pooled pointer-to-member constants (see menu.cpp).
-extern "C" struct {
-    u8 unk00[0x20];
-    void (DinoCleaningKasekiRockXrayBlendManager::*StateDone_20)(); // 0x20
-    void (DinoCleaningKasekiRockXrayBlendManager::*StateFade_28)(); // 0x28
-    u8 unk30[0x48 - 0x30];
-    void (DinoCleaningKasekiRock::*CountCells_48)(); // 0x48
-    void (DinoCleaningKasekiRock::*StateDrop_50)(); // 0x50
-    u8 unk58[0x68 - 0x58];
-    void (DinoCleaningKasekiRock::*StateShake_68)(); // 0x68
-} data_ov002_021657d4;
 extern "C" struct {
     u8 unk00[0x4];
     MFx32 mChipPower;           // 0x04: what each cell takes when the rock is cleared at once
     const char *mCountFormat;   // 0x08
-    u8 unk0C[0x10 - 0xC];
+    const char *mOnesPath;      // 0x0C: the passed score's ones digit
     const char *mFailPath;      // 0x10: the picture of a failed cleaning
     const char *mCleanPath;     // 0x14: the picture shown when the rock comes clean
-    u8 unk18[0x28 - 0x18];
+    const char *mBestScorePath; // 0x18: the best score's frame
+    const char *mBestTensPath;  // 0x1C
+    const char *mBestPath;      // 0x20: the picture of a best cleaning
+    const char *mTitlePath;     // 0x24: the title (the first mode's)
     u32 mMaxBonus;              // 0x28: the most the time bonus gives
     int mZero_2C;               // 0x2C: (the constant the count's shake is clamped to)
-    u8 unk30[0x48 - 0x30];
+    const char *mBestHundredsPath; // 0x30
+    const char *mBestOnesPath;  // 0x34
+    const char *mTensPath;      // 0x38
+    const char *mPassPath;      // 0x3C: the picture of a passed cleaning
+    const char *mScorePath;     // 0x40: the passed score's frame
+    const char *mTitlePath2;    // 0x44: the other modes' title
     void (DinoCleaning::*State02160638_48)(); // 0x48
     u8 unk50[0x58 - 0x50];
     void (DinoCleaning::*State02160de8_58)(); // 0x58
@@ -329,10 +176,11 @@ extern "C" struct {
     u8 unk18[0x20 - 0x18];
     void (DinoCleaning::*StateStopAnswered_20)();
     void (DinoCleaning::*State02162cec_28)(); // 0x28
-    u8 unk30[0x48 - 0x30];
+    u8 unk30[0x40 - 0x30];
+    void (DinoCleaning::*State02162cec_40)(); // 0x40
     void (DinoCleaning::*State0216177c_48)(); // 0x48
     void (DinoCleaning::*StateSwitchTool_50)(); // 0x50
-    u8 unk58[0x60 - 0x58];
+    void (DinoCleaning::*State02160de8_58)(); // 0x58
     void (DinoCleaning::*StateStopTool_60)();
     u8 unk68[0x78 - 0x68];
     void (DinoCleaning::*State021610b0_78)();
@@ -340,64 +188,11 @@ extern "C" struct {
 } data_ov002_02165aec;
 extern "C" struct {
     void (DinoCommonLive::*SetUnkA0_00)(u32, bool); // 0x00 (DinoCommonLive::SetUnkA0)
-    u8 unk08[0x10 - 0x8];
+    void (DinoCleaning::*State02162cec_08)(); // 0x08
     void (DinoCleaning::*State02161260_10)(); // 0x10
     void (DinoHelpBase::*Enable_18)(); // 0x18
     void (DinoCleaning::*State021610b0_20)(); // 0x20
 } data_ov002_02165b6c;
-
-
-// Drops the rock in from above.
-void DinoCleaningKasekiRock::StartDrop() {
-    mDropY.v = 0xC0000;
-    mDropSpeed.v = -0x15000;
-    mView->SetPriority(0);
-    DinoSoundPlaySe(0x43, 0);
-    mState = data_ov002_021657d4.StateDrop_50;
-}
-
-// Falls until it lands, then settles.
-// NONMATCHING: the two additions' argument copies swap stack slots.
-void DinoCleaningKasekiRock::StateDrop() {
-    mDropY = mDropY + mDropSpeed;
-    mDropSpeed = mDropSpeed + MFx32::FromRaw(0xE66);
-    if (mDropY < MFx32(0) || mDropSpeed < MFx32(0)) {
-        mView->Move(0, MFx32ToInt(mDropY));
-        return;
-    }
-    DinoSoundPlaySe(0x3F, 0);
-    mView->Move(0, 0);
-    mView->SetPriority(2);
-    mUnk4B4 = 20;
-    mState = data_ov002_021657d4.StateShake_68;
-}
-
-extern const u32 data_0208a23c;  // the X-ray fade's length
-
-// Fades the X-ray image out as the timer runs down.
-void DinoCleaningKasekiRockXrayBlendManager::StateFade() {
-    if (!mHidden) {
-        GetDisplay()->mBlend->SetAlpha(mTimer * 16 / data_0208a23c, 16);
-    }
-    mTimer--;
-    if (mTimer <= 0) {
-        mState = data_ov002_021657d4.StateDone_20;
-    }
-}
-
-void DinoCleaningKasekiRockXrayBlendManager::StateDone() {
-}
-
-// Shakes the landed rock, less and less, then counts its cells.
-void DinoCleaningKasekiRock::StateShake() {
-    mUnk4B4--;
-    MFx32 amp = MFx32((int)mUnk4B4) / MFx32(2);
-    SetOffsetAll(MPoint(MFx32ToInt(amp * mRandom->NextFraction() - amp / MFx32(2)),
-                        MFx32ToInt(amp * mRandom->NextFraction() - amp / MFx32(2))));
-    if (mUnk4B4 == 0) {
-        mState = data_ov002_021657d4.CountCells_48;
-    }
-}
 
 DinoCleaning::DinoCleaning(u32 unk9C, void *unkA0, u32 unkA8, u32 unkAC, int mode, u32 unk140)
     : MProcess(NULL), MLooperPreLoopHook(FALSE, TRUE) {
@@ -472,6 +267,126 @@ void DinoCleaning::State021618c8() {
     mState = data_ov002_02165a6c.State02162544_38;
 }
 
+extern "C" void (DinoCleaning::*const data_ov002_02165a44)();  // (pooled: State02160de8)
+extern "C" const char data_ov002_02165f58[];    // the live's script, by mode
+extern "C" const char data_ov002_02165f6c[];
+extern "C" const char data_ov002_02165f84[];
+
+static inline MParallelTaskSet *DinoCleaningPar(MTask *a, MTask *b) {
+    MParallelTaskSet *set = new MParallelTaskSet(TRUE);
+    set->AddTail(a);
+    set->AddTail(b);
+    return set;
+}
+
+// Sets the cleaning up: its fossil's numbers, the screens, the input, the live, the tools and the menus.
+void DinoCleaning::State02160638() {
+    DinoSoundLoadScene(0xD);
+    DinoHelpBase::Disable();
+    if (mUnkA0 != NULL) {
+        ((u32 *)mUnkA0)[0] = 0;
+        ((u32 *)mUnkA0)[1] = 0;
+    }
+    mUnk128 = 0;
+    mSleepTimer = 0;
+    MSleepHook::Register();
+    MResource<DinoKasekiDefs> defs = gDinoResource->LoadKasekiDefs();
+    const u8 *def = (const u8 *)defs.Get()->GetDef(mUnk9C);
+    mUnkA4 = ((const u32 *)def)[0x24 / 4];
+    mUnkB4 = ((const u32 *)def)[0x8 / 4];
+    mUnkB8 = ((const u32 *)def)[0xC / 4];
+    mUnkC0 = (MFx32::FromRaw(0x800) * MFx32::FromRaw(((const u32 *)def)[0x10 / 4])).v;
+    mUnkC4 = (MFx32::FromRaw(0x800) * MFx32::FromRaw(((const u32 *)def)[0x14 / 4])).v;
+    mUnkBC = def[1];
+    mUnk12C = ((const u32 *)def)[0x2C / 4] - 1;
+    mUnk130 = ((const u32 *)def)[0x34 / 4];
+    mUnkC8 = def[2];
+    mUnkC9 = def[3];
+    mUnkCA = def[5];
+    mUnkCC = *(const u32 *)(def + ((const u32 *)def)[0x40 / 4]);
+    mUnkD0 = ((const u32 *)(def + ((const u32 *)def)[0x40 / 4]))[1];
+    gLcd->mMain->ResetHooks();
+    gLcd->mSub->ResetHooks();
+    gLcd->mSub->Setup(5, 2, 4, 1, 0, 0);
+    gLcd->mMain->Setup(6, 1, 3, 1, 0, 0);
+    gLcd->mMain->mObj->Show();
+    gLcd->mSub->mObj->Show();
+    gLcd->mMain->SetBackdrop(0xFFFF);
+    gLcd->SetBottomDisplay(gLcd->mMain);
+    gCurrentDisplay = gLcd->mMain;
+    gLcd->VSyncNow();
+    SetDisplay(gCurrentDisplay);
+    gCurrentDisplay->mBg->SetMode(5);
+    mRandom = new MRandom();
+    MSingleInputHub *hub = new MSingleInputHub(1);
+    hub->EnableTouch();
+    mUnkDC = hub->GetInput(0);
+    mParallel.AddTail(hub);
+    std::string script;
+    switch (mMode) {
+    case 0:
+        script = data_ov002_02165f58;
+        break;
+    case 3:
+        script = data_ov002_02165f58;
+        break;
+    case 1:
+        script = data_ov002_02165f6c;
+        break;
+    case 2:
+        script = data_ov002_02165f84;
+        break;
+    }
+    mUnk144 = new MParallelTaskSet();
+    mUnkE4 = new DinoCleaningLive((u32)this, std::string(script));
+    mUnkE4->SetUnkB8(7, (void *)mUnkAC);
+    mUnkE4->SetUnkB8(10, (void *)mUnkA8);
+    mUnkE4->SetUnkB8(8, (void *)((const u32 *)def)[0x24 / 4]);
+    mUnkE4->SetUnkB8(9, (void *)((mUnk9C - 1) & 3));
+    mUnkE4->SetUnkB8(5, (void *)100);
+    mUnkE4->SetUnkA0(0, 1);
+    mUnkE4->SetUnkA0(0x17, mUnkAC == 0 && ((const u32 *)def)[0x24 / 4] == 1);
+    mUnk144->AddTail(mUnkE4);
+    mParallel.AddTail(mUnk144);
+    mUnk13C = new MParallelTaskSet();
+    mParallel.AddTail(mUnk13C);
+    mUnkD4 = (u32) new MSmartOam(100, 50, TRUE);
+    ((MSmartOam *)mUnkD4)->SetUnk1C(7);
+    mTools[0] = new DinoCleaningDrill(this, 0);
+    mParallel.AddTail(mTools[0]);
+    mTools[1] = new DinoCleaningDrill(this, 1);
+    mParallel.AddTail(mTools[1]);
+    mTools[2] = new DinoCleaningHammer(this, 0);
+    mParallel.AddTail(mTools[2]);
+    mTools[3] = new DinoCleaningHammer(this, 1);
+    mParallel.AddTail(mTools[3]);
+    mTools[4] = new DinoCleaningXray(this);
+    mParallel.AddTail(mTools[4]);
+    mToolMenu = new DinoCleaningToolMenu((u32)this, mUnkD4, (u32)&mNextTool);
+    mToolMenu->Deactivate();
+    mParallel.AddTail(mToolMenu);
+    mUnk10C = new DinoCleaningBlower(this);
+    mParallel.AddTail(mUnk10C);
+    mUnk120 = (u32) new MTextPicture(
+        std::string(mMode == 0 ? data_ov002_021659ec.mTitlePath : data_ov002_021659ec.mTitlePath2), 1, true);
+    ((MTextPicture *)mUnk120)->SetPosition(DinoCentreBack(((MTextPicture *)mUnk120)->GetSize()));
+    ((MTextPicture *)mUnk120)->SetPriority(3);
+    ((MTextPicture *)mUnk120)->Show();
+    mKasekiRock = NULL;
+    mUnk11C = new MParallelTaskSet();
+    mParallel.AddTail(mUnk11C);
+    mUnk11C->AddTail(MCreateBgCallTask(this, data_ov002_02165a44, 1));
+    mParallel.AddTail((MTextPicture *)mUnk120);
+    mParallel.AddTail((MSmartOam *)mUnkD4);
+    mNextTool = 2;
+    mTool = mNextTool;
+    mStatus = new DinoCleaningStatus(this, ((const u32 *)def)[0x30 / 4] * 60, mUnk130, mUnkC9);
+    mParallel.AddTail(mStatus);
+    mSerial.AddTail(DinoCleaningPar(gLcd->mMain->mBright->CreateFadeInFromWhite(30, 0),
+                                    gLcd->mSub->mBright->CreateFadeInFromWhite(30, 0)));
+    mState = data_ov002_02165aec.State02160de8_58;
+}
+
 // Creates the kaseki rock (and runs it once).
 void DinoCleaning::State02160de8() {
     DinoCleaningKasekiRock *rock = new DinoCleaningKasekiRock(this, mUnk120, mUnkB4, mUnkC0, mUnkA8, mUnkBC, mUnkB8,
@@ -513,18 +428,20 @@ void DinoCleaning::State021610b0() {
 }
 
 // A random offset in [-range/2, range/2).
-static inline MFx32 RandomOffset(MRandom *random, MFx32 range) {
-    return range * random->NextFraction() - range / MFx32(2);
+// Shakes the count's text, less as its second runs out, then counts on.
+extern "C" const int data_ov002_02165a18;  // (the pool's +0x2C by its own name)
+
+// std::max on a pooled operand: its value read through the pool, the operand returned by its own symbol.
+static inline const int &DinoMaxPooled(const int &a, const int &b, const int &bNamed) {
+    return a < b ? bNamed : a;
 }
 
-// Shakes the count's text, less as its second runs out, then counts on.
-// NONMATCHING: the game loads mRandom just before each NextFraction call.
 void DinoCleaning::State02161164() {
-    MFx32 scale = MFx32(std::max((int)mUnk114 - 45, data_ov002_021659ec.mZero_2C)) / MFx32(2);
+    MFx32 scale = MFx32(DinoMaxPooled((int)mUnk114 - 45, data_ov002_021659ec.mZero_2C, data_ov002_02165a18)) /
+                  MFx32(2);
     mUnk118->Show();
-    MFx32 x = RandomOffset(mRandom, scale);
-    MFx32 y = RandomOffset(mRandom, scale);
-    mUnk118->SetPosition(MFx32ToInt(x), MFx32ToInt(y));
+    mUnk118->SetPosition(MFx32ToInt(scale * mRandom->NextFraction() - scale / MFx32(2)),
+                         MFx32ToInt(scale * mRandom->NextFraction() - scale / MFx32(2)));
     mUnk114--;
     if (mUnk114 == 0) {
         mUnk118->Exit();
@@ -636,6 +553,164 @@ void DinoCleaning::State02161d48() {
     mState = data_ov002_02165aec.State02162cec_28;
 }
 
+extern "C" struct {
+    void (DinoCommonLive::*SetUnkAC_00)(u32); // 0x00
+} data_ov002_02165b1c, data_ov002_02165b54;
+
+static inline void AddSerial(DinoCleaning *process, MTask *a, MTask *b, MTask *c) {
+    MSerialTaskSet *serial = &process->mSerial;
+    serial->AddTail(a);
+    serial->AddTail(b);
+    serial->AddTail(c);
+}
+
+// The cleaning passed: the picture zooms in, with the score, then shakes and sways, less and less.
+void DinoCleaning::State02161f9c() {
+    mUnkE4->SetUnkA0(7, TRUE);
+    if (mUnkA0 != NULL) {
+        ((u32 *)mUnkA0)[3] = 1;
+        if (((u32 *)mUnkA0)[0] == 0) {
+            ((u32 *)mUnkA0)[0] = MFx32ToInt(mStatus->GetScore()->GetUnk80());
+        }
+    }
+    mResultPicture = new MExtAffinePicture(std::string(data_ov002_021659ec.mPassPath), TRUE, false);
+    mParallel.AddTail(mResultPicture);
+    mResultPicture->Show();
+    mResultPicture->GetScreen()->SetCenter(0x80, 0x60);
+    mSerial.AddTail(DinoCleaningPar(mResultPicture->CreateCoordAnime(MPoint(0, 192), MPoint(0, -32), 60, -2),
+                                    mResultPicture->GetScreen()->CreateScaleAnime(
+                                        MFx32Point(MFx32::FromRaw(0x1800), MFx32::FromRaw(0x1800)),
+                                        MFx32Point(MFx32(1), MFx32(1)), 60, 0)));
+    if (mUnkCA) {
+        u32 score = MFx32ToInt(mStatus->GetScore()->GetUnk80());
+        MMotion *motion = new MMotion(std::string(data_ov002_021659ec.mScorePath), (MSmartOam *)mUnkD4, 0, 1);
+        motion->Show();
+        motion->GetUnit()->SetMode(1);
+        motion->SetPosition(0x80, 0x60);
+        mUnk13C->AddTail(motion);
+        mSerial.AddTail(motion->CreatePlayTransfer(1, 0));
+        motion = new MMotion(std::string(data_ov002_021659ec.mTensPath), (MSmartOam *)mUnkD4, 0, 1);
+        motion->Show();
+        motion->GetUnit()->SetMode(1);
+        motion->SetPosition(0x80, 0x60);
+        mUnk13C->AddTail(motion);
+        mSerial.AddTail(motion->CreatePlayTransfer(score / 10 + 1, 0));
+        motion = new MMotion(std::string(data_ov002_021659ec.mOnesPath), (MSmartOam *)mUnkD4, 0, 1);
+        motion->Show();
+        motion->GetUnit()->SetMode(1);
+        motion->SetPosition(0x80, 0x60);
+        mUnk13C->AddTail(motion);
+        mSerial.AddTail(motion->CreatePlayTransfer(score % 10 + 1, 0));
+    }
+    AddSerial(this, mResultPicture->CreateCoordAnime(MPoint(0, -32), MPoint(0, 0), 10, 2),
+              DinoSoundCreatePlaySeTask(0x3D, 0));
+    for (int i = 20; i >= 0; i--) {
+        MFx32 amp = MFx32(i) / MFx32(2);
+        AddSerial(this,
+                  mResultPicture->CreateCoordTransfer(MFx32ToInt(amp * mRandom->NextFraction() - amp / MFx32(2)),
+                                                         MFx32ToInt(amp * mRandom->NextFraction() - amp / MFx32(2))),
+                  mResultPicture->GetScreen()->CreateRotTransfer(
+                      MFx32ToInt(amp * mRandom->NextFraction() * MFx32(512) - amp * MFx32(512) / MFx32(2))),
+                  new MTimer(1));
+    }
+    AddSerial(this, MCreateCallTask((DinoCleaningLive *)mUnkE4, data_ov002_02165b1c.SetUnkAC_00, (u32)0x16),
+              new MTimer(100));
+    mState = data_ov002_02165aec.State02162cec_40;
+}
+
+// The best cleaning: paper falls, the picture drops in, zooms and shakes, then the score counts in.
+// NONMATCHING: 99.996%, the drop's first point stores its x after the second point (State02161f9c's identical call
+// stores it before).
+void DinoCleaning::State02162544() {
+    mUnkE4->SetUnkA0(8, TRUE);
+    if (mUnkA0 != NULL) {
+        if (mUnkA4) {
+            ((u32 *)mUnkA0)[3] = 1;
+            if (((u32 *)mUnkA0)[0] == 0) {
+                ((u32 *)mUnkA0)[0] = MFx32ToInt(mStatus->GetScore()->GetUnk80());
+            }
+        } else {
+            ((u32 *)mUnkA0)[3] = 2;
+            if (((u32 *)mUnkA0)[0] == 0) {
+                ((u32 *)mUnkA0)[0] = MFx32ToInt(mStatus->GetScore()->GetUnk80());
+            }
+        }
+    }
+    MSmartOam *oam = new MSmartOam(gLcd->GetTopDisplay(), 100, 50, TRUE);
+    oam->mOffset.x = 0;
+    oam->mOffset.y = -192;
+    mPaper = new DinoCleaningPaper(oam, (MSmartOam *)mUnkD4, mRandom);
+    mParallel.AddHead(mPaper);
+    mParallel.AddTail(oam);
+    mResultPicture = new MExtAffinePicture(std::string(data_ov002_021659ec.mBestPath), TRUE, false);
+    mParallel.AddTail(mResultPicture);
+    mResultPicture->Show();
+    mResultPicture->GetScreen()->SetCenter(0x80, 0x60);
+    AddSerial(this,
+              DinoCleaningPar(mResultPicture->CreateCoordAnime(MPoint(0, 192), MPoint(0, -32), 60, -2),
+                              mResultPicture->GetScreen()->CreateScaleAnime(
+                                  MFx32Point(MFx32::FromRaw(0x1800), MFx32::FromRaw(0x1800)),
+                                  MFx32Point(MFx32(1), MFx32(1)), 60, 0)),
+              mResultPicture->CreateCoordAnime(MPoint(0, -32), MPoint(0, 0), 10, 2), DinoSoundCreatePlaySeTask(0x3E, 0));
+    for (int i = 20; i >= 0; i--) {
+        MFx32 amp = MFx32(i) / MFx32(2);
+        AddSerial(this,
+                  mResultPicture->CreateCoordTransfer(MFx32ToInt(amp * mRandom->NextFraction() - amp / MFx32(2)),
+                                                         MFx32ToInt(amp * mRandom->NextFraction() - amp / MFx32(2))),
+                  mResultPicture->GetScreen()->CreateRotTransfer(
+                      MFx32ToInt(amp * mRandom->NextFraction() * MFx32(512) - amp * MFx32(512) / MFx32(2))),
+                  new MTimer(1));
+    }
+    if (mUnkCA) {
+        MParallelTaskSet *set = new MParallelTaskSet(TRUE);
+        DinoSeMotion *motion = new DinoSeMotion(std::string(data_ov002_021659ec.mBestScorePath), (MSmartOam *)mUnkD4, 0, 1);
+        motion->AddSe(0x3C);
+        motion->GetUnit()->SetMode(1);
+        motion->Show();
+        motion->SetAnchor(1);
+        motion->SetPosition(0x80, 0x60);
+        mUnk13C->AddTail(motion);
+        mSerial.AddTail(motion->CreatePlayTransfer(1, 0));
+        set->AddTail(motion->CreateWaitStopTask());
+        u32 score = ((u32 *)mUnkA0)[0];
+        if (score >= 100) {
+            motion = new DinoSeMotion(std::string(data_ov002_021659ec.mBestHundredsPath), (MSmartOam *)mUnkD4, 0, 1);
+            motion->AddSe(0x3C);
+            motion->GetUnit()->SetMode(1);
+            motion->Show();
+            motion->SetAnchor(1);
+            motion->SetPosition(0x80, 0x60);
+            mUnk13C->AddTail(motion);
+            mSerial.AddTail(motion->CreatePlayTransfer(1, 0));
+            set->AddTail(motion->CreateWaitStopTask());
+        }
+        if (score >= 10) {
+            motion = new DinoSeMotion(std::string(data_ov002_021659ec.mBestTensPath), (MSmartOam *)mUnkD4, 0, 1);
+            motion->AddSe(0x3C);
+            motion->GetUnit()->SetMode(1);
+            motion->Show();
+            motion->SetAnchor(1);
+            motion->SetPosition(0x80, 0x60);
+            mUnk13C->AddTail(motion);
+            mSerial.AddTail(motion->CreatePlayTransfer(score / 10 % 10 + 1, 0));
+            set->AddTail(motion->CreateWaitStopTask());
+        }
+        motion = new DinoSeMotion(std::string(data_ov002_021659ec.mBestOnesPath), (MSmartOam *)mUnkD4, 0, 1);
+        motion->AddSe(0x3C);
+        motion->GetUnit()->SetMode(1);
+        motion->Show();
+        motion->SetAnchor(1);
+        motion->SetPosition(0x80, 0x60);
+        mUnk13C->AddTail(motion);
+        mSerial.AddTail(motion->CreatePlayTransfer(score % 10 + 1, 0));
+        set->AddTail(motion->CreateWaitStopTask());
+        mSerial.AddTail(set);
+    }
+    AddSerial(this, MCreateCallTask((DinoCleaningLive *)mUnkE4, data_ov002_02165b54.SetUnkAC_00, (u32)0x16),
+              new MTimer(100));
+    mState = data_ov002_02165b6c.State02162cec_08;
+}
+
 void DinoCleaning::StateEnableToolMenu() {
     mUnkE4->SetUnkA0(0x15, TRUE);
     mToolMenu->EnableItem();
@@ -648,40 +723,7 @@ void DinoCleaning::StateStopTool() {
     mState = data_ov002_021659ec.StatePlay_78;
 }
 
-// Whether the rock is clean (only without a target).
-inline BOOL DinoCleaning::IsRockClean() {
-    BOOL done = FALSE;
-    if (!mUnkC9) {
-        if (mKasekiRock->GetRatio() == MFx32(100)) {
-            done = TRUE;
-        }
-    }
-    return done;
-}
-
-// Whether the target is reached (only with one).
-inline BOOL DinoCleaning::IsTargetReached() {
-    BOOL done = FALSE;
-    if (mUnkC9) {
-        if (mStatus->GetScore()->GetUnk80() >= MFx32(mUnk130)) {
-            done = TRUE;
-        }
-    }
-    return done;
-}
-
-// Whether too much was broken or the time is up.
-inline BOOL DinoCleaning::IsOver() {
-    BOOL done = TRUE;
-    if (!(mStatus->GetScore()->GetUnk84() > MFx32(100 - mUnk130))) {
-        if (!mStatus->GetTimer()->IsAtStart()) {
-            done = FALSE;
-        }
-    }
-    return done;
-}
-
-// NONMATCHING: the ratios' MFx32ToInt copies and the checks' temporaries take each other's stack slots.
+// NONMATCHING: each check's constant and call result take each other's stack slots.
 // The cleaning itself: updates the commentary's numbers, switches tools when asked, and ends once the rock is clean,
 // the target is reached or the time is up (else runs the tool, the stop confirmation or sleep).
 void DinoCleaning::StatePlay() {
@@ -699,21 +741,42 @@ void DinoCleaning::StatePlay() {
         mState = data_ov002_02165aec.StateSwitchTool_50;
         return;
     }
-    if (IsRockClean()) {
+    // The rock is clean (only without a target).
+    BOOL clean = FALSE;
+    if (!mUnkC9) {
+        if (mKasekiRock->GetRatio() == MFx32(100)) {
+            clean = TRUE;
+        }
+    }
+    if (clean) {
         DinoSoundPlaySe(0x1F, 0);
         mStatus->StatePause();
         mTools[mTool]->Unk1C();
         mState = data_ov002_02165aec.State0216177c_48;
         return;
     }
-    if (IsTargetReached()) {
+    // The target is reached (only with one).
+    BOOL reached = FALSE;
+    if (mUnkC9) {
+        if (mStatus->GetScore()->GetUnk80() >= MFx32(mUnk130)) {
+            reached = TRUE;
+        }
+    }
+    if (reached) {
         DinoSoundPlaySe(0x1F, 0);
         mStatus->StatePause();
         mTools[mTool]->Unk1C();
         mState = data_ov002_021659ec.State0216177c_68;
         return;
     }
-    if (IsOver()) {
+    // Too much was broken or the time is up.
+    BOOL over = TRUE;
+    if (!(mStatus->GetScore()->GetUnk84() > MFx32(100 - mUnk130))) {
+        if (!mStatus->GetTimer()->IsAtStart()) {
+            over = FALSE;
+        }
+    }
+    if (over) {
         DinoSoundPlaySe(0x1F, 0);
         mStatus->StatePause();
         mTools[mTool]->Unk1C();
@@ -903,57 +966,28 @@ void DinoCleaning::StateQuit() {
     serial.AddTail(exit);
 }
 
-#pragma auto_inline off
-
-// Shows the x-ray image: zooming in from white, then fading out.
-void DinoCleaningKasekiRock::StartXray() {
-    ((DinoCleaning *)unk7C)->GetUnkE4()->SetUnkAC(11);
-    DinoCleaningKasekiRockXrayBlendManager *xray = mXray;
-    DinoSoundPlaySe(0x26, 0);
-    xray->mTasks->Clear();
-    MFx32 to;
-    MFx32 from;
-    from = MFx32::FromRaw(0x1B33);
-    to = MFx32(1);
-    MTask *scale = xray->mImage->CreateScaleAnime(from, to, 45, -1);
-    MTask *fade = xray->GetDisplay()->mBright->CreateFadeInFromWhite(60, 0);
-    MParallelTaskSet *set = new MParallelTaskSet(TRUE);
-    set->AddTail(fade);
-    set->AddTail(scale);
-    xray->mTasks->AddTail(set);
-    xray->mImage->Show();
-    MBlend *blend = xray->GetDisplay()->mBlend;
-    blend->SetMode(1);
-    blend->SetAlpha(16, 16);
-    blend->SetTarget1(xray->mImage->GetPlaneMask());
-    blend->SetTarget2(0x3F);
-    xray->mTimer = data_0208a23c;
-    xray->mState = data_ov002_021657d4.StateFade_28;
-    mView->CreatePalAnimes();
-}
-
-void DinoCleaningKasekiRock::StopXray() {
-    DinoCleaningKasekiRockXrayBlendManager *xray = mXray;
-    xray->mTasks->Clear();
-    xray->GetDisplay()->mBlend->Reset();
-    xray->GetDisplay()->mBright->Reset();
-    xray->mImage->Hide();
-    mView->LoadPalettes();
-}
-
-extern "C" void func_ov002_0215a4fc(DinoCleaningImageView *view, MPoint pos);
-
-extern "C" void func_ov002_0215fdd4(DinoCleaningKasekiRock *rock, MPoint pos) {
-    func_ov002_0215a4fc(rock->mView, pos);
-}
-
-// The file's static initialization (see dino_static_init.h).
-// NONMATCHING: scheduling, as in dino_cleaning_stop_confirm_menu_item.cpp (the screen rect lies past the 0x80 anchor).
+// The file's static initialization (see dino_static_init.h): the common layout constants and the chips' power, through
+// the game's pool anchors (one per 0x80 bytes; the literal pool shows which one each store used).
+// NONMATCHING (82%): scheduling. The game stores the screen rect (through the fourth anchor) before the screen size,
+// with the size's y after the icon margin (see DINO_COMMON_LAYOUT_INIT2).
+extern "C" u8 data_ov002_02165bec[];
+#define DINO_CLEANING_POOL(T, off)                                                                                     \
+    (*(T *)((off) < 0x80    ? (u8 *)&data_ov002_021659ec + (off)                                                      \
+            : (off) < 0x100 ? (u8 *)&data_ov002_02165a6c + ((off) - 0x80)                                             \
+            : (off) < 0x180 ? (u8 *)&data_ov002_02165aec + ((off) - 0x100)                                            \
+            : (off) < 0x200 ? (u8 *)&data_ov002_02165b6c + ((off) - 0x180)                                            \
+                            : (u8 *)data_ov002_02165bec + ((off) - 0x200)))
 #pragma always_inline on
 static struct DinoCleaningStaticInit {
     DinoCleaningStaticInit() {
-        DINO_COMMON_LAYOUT_INIT(data_ov002_021657d4, 0x18, 0x94, 0x58, 0x40, 0xc4, 0xa4, 0xac, 0xb4);
-        DINO_POOL_WORD(data_ov002_021657d4, 0xc) = 4096;
-        DINO_POOL_WORD(data_ov002_021657d4, 0x8) = 4096;
+        DINO_CLEANING_POOL(MPoint, 0x50) = MPoint(256, 192);
+        DINO_CLEANING_POOL(MRect, 0x1f0) = DinoSizeRect(DINO_CLEANING_POOL(MPoint, 0x50));
+        DINO_CLEANING_POOL(MPoint, 0xc8) = MPoint(2, 2);
+        DINO_CLEANING_POOL(MPoint, 0xb0) = MPoint(36, 28);
+        DINO_CLEANING_POOL(MRect, 0x200) = DinoSizeRect(DINO_CLEANING_POOL(MPoint, 0xb0));
+        DINO_CLEANING_POOL(MPoint, 0x210) = MPoint(0, 24);
+        DINO_CLEANING_POOL(MPoint, 0x218) = MPoint(256, 192);
+        DINO_CLEANING_POOL(MRect, 0x220) = MRect(0, 0, 256, 24);
+        DINO_CLEANING_POOL(MFx32, 0x4) = MFx32::FromRaw(0x333);
     }
 } sDinoCleaningStaticInit;

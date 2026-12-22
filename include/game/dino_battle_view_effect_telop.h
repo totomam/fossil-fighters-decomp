@@ -20,7 +20,9 @@ public:
 
     void StateStart();
     void Load();
+    void StateSlide();
     void StateFinish();
+    void StateWin();
     void StateLose();
 
     void (DinoBattleViewEffectTelop::*mState)(); // 0x74
@@ -71,6 +73,7 @@ public:
 
 class SkipWinTelopTask : public SkipTelopTask {
 public:
+    inline SkipWinTelopTask(MView *picture, DinoBattleView *view, MTask *task);
     virtual ~SkipWinTelopTask();
     virtual void OnFinished();
     virtual void OnSkipped();
@@ -78,7 +81,7 @@ public:
 
 class SkipLoseTelopTask : public SkipTelopTask {
 public:
-    inline SkipLoseTelopTask(DinoBattleView *view, MView *picture, MTask *task);
+    inline SkipLoseTelopTask(MView *picture, DinoBattleView *view, MTask *task);
     virtual ~SkipLoseTelopTask();
     virtual void OnFinished();
     virtual void OnSkipped();

@@ -1,5 +1,5 @@
 // DinoUiOrganizationMenu (team organization).
-// NONMATCHING: RemoveMember and SetMember (the search loop); the rest (OnStart, OnFocus, SetMember, UpdateDetails...) is to do.
+// NONMATCHING: RemoveMember and SetMember (the search loop).
 
 #pragma ipa file
 
@@ -8,6 +8,14 @@
 
 #include <algorithm>
 #include "game/dino_sound.h"
+#include "m/smart_oam.h"
+#include "game/dino_ui_common.h"
+#include "m/oam_canvas.h"
+#include "m/obj.h"
+#include "m/font.h"
+#include "game/dino_static_init.h"
+#include "game/dino_guide_message.h"
+#include "game/dino_ui_parts_black_belt.h"
 #include "game/dino_ui_organization_menu.h"
 #include "game/dino_ui_field_menu_fraction.h"
 #include "game/dino_ui_field_menu_cursor.h"
@@ -31,6 +39,13 @@
 #include "m/indicator.h"
 #include <printf.h>
 #include "game/dino_ui_parts_reviver_name.h"
+
+// The sorts' buffer: the pair's zero is the long at +0x54 of the file's pooled .data (see the sort instances at the
+// end), so the instance is spelled out with that zero.
+extern "C" const char *data_ov007_0218e9ec[];
+namespace std {
+template <> pair<u32 *, ptrdiff_t> get_temporary_buffer<u32>(ptrdiff_t len);
+} // namespace std
 
 DinoUiOrganizationMenu::~DinoUiOrganizationMenu() {
     gCurrentDisplay->mBlend->Reset();
@@ -165,25 +180,12 @@ extern "C" const int data_02089a0c;
 
 #pragma auto_inline off
 
-DinoUiOrganizationMenuItem::DinoUiOrganizationMenuItem(DinoUiOrganizationMenu *owner, const std::string &path, MPoint pos, u32 textId) {
-    mOwner = owner;
-    mTextId = textId;
-    mMotion = new MMotion(std::string(path), mOwner->GetOam(), 2, 1);
-    mMotion->Play(1, 0);
-    mMotion->SetPosition(pos);
-    mMotion->SetPriority(2);
-    mMotion->Show();
-    mParallel.AddTail(mMotion);
-    mMotion->GetUnit()->SetMode(1);
-}
-
 // The call-task makers, instantiated ahead of their users so none directly follows a function that calls it.
 template MTask *MCreateCallTask(DinoUiOrganizationMenu *obj, void (DinoHelpBase::*func)());
 template MTask *MCreateCallTask(DinoUiOrganizationMenu *obj, void (DinoUiOrganizationMenu::*func)());
 template MTask *MCreateBgCallTask(DinoUiOrganizationMenu *obj, void (DinoUiOrganizationMenu::*func)(), int thread);
 template MTask *MCreateCallTask(DinoUiOrganizationMenu *obj, void (DinoUiOrganizationMenu::*func)(u8), u8 a1);
 
-extern "C" void func_ov007_0217fb94(DinoUiOrganizationMenu *menu, int a1);
 // Where the team's medals go.
 extern MPoint data_ov007_0218ef0c[5];
 
@@ -480,7 +482,7 @@ void DinoUiOrganizationMenu::OnDecide(MMenuItem *item) {
 
 void DinoUiOrganizationMenu::SwapMember(int member) {
     mUnk23C = FALSE;
-    func_ov007_0217fb94(this, 0);
+    SetHelpMode(0);
     mMessage->mUnk98 = 0xF;
     mName->Hide();
     MParallelTaskSet *moves = new MParallelTaskSet(TRUE);
@@ -566,9 +568,9 @@ void DinoUiOrganizationMenu::LoadCreatures() {
     mByFunc_02031104 = mCreatures;
     DinoCreatureByFunc_02031104 byfunc_02031104;
     std::stable_sort(mByFunc_02031104.begin(), mByFunc_02031104.end(), byfunc_02031104);
-    mByFunc_0D = mCreatures;
-    DinoCreatureByFunc_0D byUnk0D;
-    std::stable_sort(mByFunc_0D.begin(), mByFunc_0D.end(), byUnk0D);
+    mByUnk0D = mCreatures;
+    DinoCreatureByUnk0D byUnk0D;
+    std::stable_sort(mByUnk0D.begin(), mByUnk0D.end(), byUnk0D);
     if (mCreatures.size() == 0) {
         mLastPage = 0;
     } else {
@@ -603,9 +605,265 @@ void DinoUiOrganizationMenu::Sort(u8 sort) {
         mCreatures = mByFunc_02031104;
         break;
     case 4:
-        mCreatures = mByFunc_0D;
+        mCreatures = mByUnk0D;
         break;
     }
+}
+
+// OnStart's pooled statics: path pools, positions and text ids.
+extern "C" const char *data_ov007_0218e9ec[], *data_ov007_0218ea6c[], *data_ov007_0218eb6c[];
+extern "C" u32 data_ov007_02192640[2];  // the two static-init guards
+extern "C" u32 data_ov007_0218edec[];
+extern MPoint data_ov007_0218ec8c;      // the page fraction's place
+extern MPoint data_ov007_0218ec4c;      // the team name's place
+extern MPoint data_ov007_0218ee74[];    // the team tech's places
+extern "C" const u32 data_ov007_0218ee50[4], data_ov007_0218ee60[5];  // the tabs' and sort buttons' texts
+extern const MRect data_020b58e0[4];    // the tabs' frames
+extern const MRect data_020b5920, data_020b5930, data_020b5940;
+extern "C" const char data_ov007_02190ef4[], data_ov007_02190f08[];  // the sort cursor's picture, the numbers' font
+extern const u32 data_0208a708, data_0208a70c, data_0208a710, data_0208a714, data_0208a718, data_0208a71c, data_0208a720,
+    data_0208a724, data_0208a728, data_0208a72c, data_0208a730, data_0208a734, data_0208a748, data_0208a770,
+    data_0208a774, data_0208a778, data_0208a948, data_0208aa34, data_0208aa74;
+
+// The excavation settings' section at offset7C (the input repeat is at 0x1C and 0x20).
+static inline const int *GetExcavate7C(MResource<DinoExcavateDefs> &defs) {
+    const DinoExcavateDefs *d = defs.Get();
+    if (d->offset7C == 0) {
+        return NULL;
+    }
+    return (const int *)((const u8 *)d + d->offset7C);
+}
+
+inline DinoUiOrganizationPageLButton::DinoUiOrganizationPageLButton(DinoUiOrganizationMenu *owner)
+    : DinoUiOrganizationMenuItem(owner, data_ov007_0218e9ec[14], data_ov007_0218ec6c.pageLPos, data_0208aa34) {
+    SetKeys(0x200);
+    SetNoFocus(TRUE);
+    DinoHelpItem::Disable();
+}
+
+inline DinoUiOrganizationPageRButton::DinoUiOrganizationPageRButton(DinoUiOrganizationMenu *owner)
+    : DinoUiOrganizationMenuItem(owner, data_ov007_0218eb6c[17], data_ov007_0218ec6c.pageRPos, data_0208aa34) {
+    SetKeys(0x100);
+    SetNoFocus(TRUE);
+    DinoHelpItem::Disable();
+}
+
+inline DinoUiOrganizationBackButton::DinoUiOrganizationBackButton(DinoUiOrganizationMenu *owner)
+    : DinoUiOrganizationMenuItem(owner, data_ov007_0218ea6c[13], data_ov007_0218ec6c.buttonPos, data_0208a70c) {
+    SetKeys(2);
+    SetMode(4);
+    mMotion->Play(2, 0);
+}
+
+inline DinoUiOrganizationOKButton::DinoUiOrganizationOKButton(DinoUiOrganizationMenu *owner)
+    : DinoUiOrganizationMenuItem(owner, data_ov007_0218eb6c[22], data_ov007_0218ec6c.buttonPos, data_0208a708) {
+    SetKeys(8);
+    mMotion->Play(2, 0);
+}
+
+// &mParallel through a non-member inline: the numbers loop hoists it into the frame's lowest slot, as the game does.
+static inline MTaskSet *OrganizationParallel(DinoUiOrganizationMenu *menu) {
+    return &menu->mParallel;
+}
+
+// The page fraction and buttons, the sort cursor, the help areas, the back and OK buttons, the tabs and sort buttons,
+// the team's name, the cursor, the slots' numbers, the name, the information, the black belt and the team tech; then
+// the list and slots, and a fade in. With no team members yet, a message says so and the slots get the focus.
+#pragma opt_common_subs off
+void DinoUiOrganizationMenu::OnStart() {
+    u32 guard = data_ov007_02192640[1];
+    if (!(guard & 1)) {
+        DINO_POOL_WORD(data_ov007_0218edec, 0x64) = data_0208a71c;
+        DINO_POOL_WORD(data_ov007_0218edec, 0x68) = data_0208a718;
+        DINO_POOL_WORD(data_ov007_0218edec, 0x6c) = data_0208a714;
+        DINO_POOL_WORD(data_ov007_0218edec, 0x70) = data_0208a710;
+        DINO_POOL_WORD(data_ov007_02192640, 4) = guard | 1;
+    }
+    guard = data_ov007_02192640[0];
+    if (!(guard & 1)) {
+        DINO_POOL_WORD(data_ov007_0218edec, 0x74) = data_0208a730;
+        DINO_POOL_WORD(data_ov007_0218edec, 0x78) = data_0208a72c;
+        DINO_POOL_WORD(data_ov007_0218edec, 0x7c) = data_0208a728;
+        DINO_POOL_WORD(data_ov007_0218edec, 0x80) = data_0208a724;
+        DINO_POOL_WORD(data_ov007_0218edec, 0x84) = data_0208a720;
+        DINO_POOL_WORD(data_ov007_02192640, 0) = guard | 1;
+    }
+    SetLinkFallback(1);
+    {
+        MResource<DinoExcavateDefs> delayDefs = gDinoResource->GetExcavateDefs();
+        MResource<DinoExcavateDefs> intervalDefs = gDinoResource->GetExcavateDefs();
+        GetInput()->SetRepeat(0xF0, GetExcavate7C(delayDefs)[7], GetExcavate7C(intervalDefs)[8]);
+    }
+    mKasekiDefs = gDinoResource->LoadKasekiDefs();
+    gDinoBackup->GetTeam(mTeamIndex, &mTeam);
+    mOam = new MSmartOam(0x3B, 0x33, TRUE);
+    mFraction = new DinoUiFieldMenuFraction(mOam, data_ov007_0218ec8c);
+    mParallel.AddTail(mFraction);
+    mFraction->SetNumerator(mPage + 1);
+    mFraction->SetPriority(2);
+    LoadCreatures();
+    if (mLastPage > 0) {
+        mUnkC0 = new DinoUiOrganizationPageLButton(this);
+        AddItem(mUnkC0);
+        mUnkC4 = new DinoUiOrganizationPageRButton(this);
+        AddItem(mUnkC4);
+    }
+    mParallel.AddTail(mSortCursor = new MTextPicture(std::string(data_ov007_02190ef4), TRUE, false));
+    mSortCursor->Show();
+    mSortCursor->SetPriority(2);
+    mUnk24C = new MParallelTaskSet();
+    mParallel.AddTail(mUnk24C);
+    mUnk250 = new MParallelTaskSet();
+    mParallel.AddTail(mUnk250);
+    mParallel.AddTail(mHelp26C = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5920,
+                                                       std::string(gDinoResource->GetText(data_0208a778))));
+    mParallel.AddTail(new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5930,
+                                            std::string(gDinoResource->GetText(data_0208a774))));
+    mParallel.AddTail(mHelp270 = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5940,
+                                                       std::string(gDinoResource->GetText(data_0208a770))));
+    mParallel.AddTail(mHelps[0] = new DinoHelpDummyItem(GetDisplay(), MRect(0x26, 3, 0x9C, 0x10),
+                                                        std::string(gDinoResource->GetText(data_0208a748))));
+    mParallel.AddTail(mHelps[5] = new DinoHelpDummyItem(GetDisplay(), MRect(0xEF, 0x8B, 0xFD, 0x9D),
+                                                        std::string(gDinoResource->GetText(data_0208a734))));
+    AddEntry((u32)mHelps[0], 1, 0);
+    AddEntry((u32)mHelps[0], 3, 0);
+    mUnkB8 = new DinoUiOrganizationBackButton(this);
+    AddItem(mUnkB8);
+    mUnkBC = new DinoUiOrganizationOKButton(this);
+    AddItem(mUnkBC);
+    for (int i = 0; i < 4; i++) {
+        mTabs[i] = new DinoUiPartsTabIconMenuItem(data_ov007_0218ee50[i], data_020b58e0[i]);
+        AddItem(mTabs[i]);
+    }
+    for (int i = 0; i < 5; i++) {
+        mButtons[i] = new DinoUiSortMenuItem(data_ov007_0218ee60[i],
+                                             MPoint(data_ov007_0218ebec.sortPos.x + data_ov007_0218ec6c.sortStep.x * i,
+                                                    data_ov007_0218ebec.sortPos.y + data_ov007_0218ec6c.sortStep.y * i));
+        AddItem(mButtons[i]);
+    }
+    for (int i = 1; i < 5; i++) {
+        AddLink(mButtons[i], 3, mButtons[i - 1]);
+        AddLink(mButtons[i - 1], 1, mButtons[i]);
+    }
+    AddLink(mButtons[0], 3, mButtons[4]);
+    AddLink(mButtons[4], 1, mButtons[0]);
+    SetHelpMode(0);
+    MFont *font;
+    if (mTeamIndex == gDinoBackup->GetUnk34_26()) {
+        font = gDinoResource->CreateFont12(0, 10, 11);
+    } else {
+        font = gDinoResource->CreateFont12(0, 1, 11);
+    }
+    MObjCanvas *canvas = new MObjCanvas(gCurrentDisplay, MPoint(0x80, 0x20), gDinoResource->GetUnkTable(), TRUE);
+    canvas->GetOamUnit()->SetMode(1);
+    MIndicator *teamName = new MIndicator(canvas, font, 0);
+    mParallel.AddTail(teamName);
+    teamName->SetPosition(data_ov007_0218ec4c);
+    teamName->SetPriority(2);
+    teamName->Show();
+    teamName->SetText(std::wstring((const wchar_t *)mTeam.name));
+    mCursorTasks = new MParallelTaskSet();
+    mParallel.AddTail(mCursorTasks);
+    mCursor = new DinoUiFieldMenuCursor(mOam);
+    mParallel.AddTail(mCursor);
+    mCursor->SetPriority(0);
+    mCursor->mUnk10->GetUnit()->SetMode(1);
+    mCursor->mUnk14->GetUnit()->SetMode(1);
+    mCursor->Hide();
+    MFontSet *numbers = new MFontSet(std::string(data_ov007_02190f08), 0, 0, 0);
+    for (int i = 0; i < 15; i++) {
+        MTaskSet *tasks = OrganizationParallel(this);
+        MObjCanvas *slotCanvas = new MObjCanvas(gCurrentDisplay, MPoint(0x10, 0x10), numbers->GetPalette(), TRUE);
+        slotCanvas->GetOamUnit()->SetMode(1);
+        mNumbers[i] = new MIndicator(slotCanvas, numbers, 0);
+        tasks->AddTail(mNumbers[i]);
+        int row = i / 5;
+        int column = i % 5;
+        mNumbers[i]->SetPosition(MPoint(data_ov007_0218ebec.slotX + data_ov007_0218ebec.slotColumnX * column +
+                                            data_ov007_0218ebec.slotRowX * row,
+                                        data_ov007_0218ebec.slotY + data_ov007_0218ebec.slotColumnY * column +
+                                            data_ov007_0218ebec.slotRowY * row) +
+                                 data_ov007_0218ebec.numberOffset);
+        mNumbers[i]->SetPriority(2);
+        mNumbers[i]->Show();
+    }
+    mParallel.AddTail(mOam);
+    mName = new DinoUiPartsReviverName();
+    mParallel.AddTail(mName);
+    mName->Hide();
+    mUnk230 = new MSerialTaskSet();
+    mParallel.AddTail(mUnk230);
+    mInfo = new DinoUiRvInformation(1);
+    mParallel.AddTail(mInfo);
+    mParallel.AddTail(new DinoUiPartsBlackBelt());
+    mParallel.AddTail(new DinoGuideMessage(std::string(gDinoResource->GetText(data_0208a948))));
+    mTeamTech = new DinoUiPartsTeamTech(data_ov007_0218ee74);
+    mParallel.AddTail(mTeamTech);
+    mTeamTech->Hide();
+    SetTab(0);
+    CreateList();
+    LinkList();
+    CreateSlots();
+    UpdateDetails(0xFF);
+    UpdateTeamTech();
+    AddLink(mButtons[3], 2, mUnkBC);
+    AddLink(mButtons[4], 2, mUnkB8);
+    AddLink(mUnkBC, 4, mButtons[3]);
+    AddLink(mUnkB8, 4, mButtons[4]);
+    for (int i = 0; i < 4; i++) {
+        AddLink(mTabs[i], 4, mButtons[0]);
+    }
+    AddLink(mTabs[3], 1, mUnkBC);
+    AddLink(mUnkBC, 3, mTabs[3]);
+    AddLink(mUnkBC, 1, mUnkB8);
+    AddLink(mUnkB8, 3, mUnkBC);
+    AddLink(mTabs[0], 3, mUnkB8);
+    AddLink(mUnkB8, 1, mTabs[0]);
+    DinoDimScreen();
+    MTask *main;
+    MTask *sub;
+    sub = gLcd->mSub->mBright->CreateFadeInFromBlack(30, 0);
+    main = gLcd->mMain->mBright->CreateFadeInFromBlack(30, 0);
+    MParallelTaskSet *fades = new MParallelTaskSet(TRUE);
+    fades->AddTail(main, sub);
+    mSerial.AddTail(fades);
+    u32 i;
+    u32 count = 0;
+    for (i = 0; i < 5; i++) {
+        if (mTeam.slots[i]) {
+            count++;
+        }
+    }
+    if (count == 0) {
+        mSerial.AddTail(new DinoCommonWindowMessageBox(MPoint(0x80, 0x60),
+                                                       std::string(gDinoResource->GetText(data_0208aa74)), 4));
+        mUnk23D = 1;
+        FocusItem(mSlots[0]);
+    } else {
+        FocusItem(mListItems[0]);
+    }
+    mCursor->Hide();
+    MTask *play;
+    MTask *show;
+    show = mCursor->CreateShowTransfer();
+    play = mCursor->CreatePlayTask();
+    MParallelTaskSet *cursorSet = new MParallelTaskSet(TRUE);
+    cursorSet->AddTail(play);
+    cursorSet->AddTail(show);
+    mSerial.AddTail(cursorSet);
+}
+#pragma opt_common_subs reset
+
+DinoUiOrganizationMenuItem::DinoUiOrganizationMenuItem(DinoUiOrganizationMenu *owner, const std::string &path, MPoint pos, u32 textId) {
+    mOwner = owner;
+    mTextId = textId;
+    mMotion = new MMotion(std::string(path), mOwner->GetOam(), 2, 1);
+    mMotion->Play(1, 0);
+    mMotion->SetPosition(pos);
+    mMotion->SetPriority(2);
+    mMotion->Show();
+    mParallel.AddTail(mMotion);
+    mMotion->GetUnit()->SetMode(1);
 }
 
 void DinoUiOrganizationMenu::EnableAll() {
@@ -709,7 +967,7 @@ extern const MPoint data_020b5818;
 void DinoUiOrganizationMenu::HandleResult() {
     if (mResult == 11) {
         mUnk23C = TRUE;
-        func_ov007_0217fb94(this, 1);
+        SetHelpMode(1);
         mMessage = new DinoCommonWindowMessage(data_020b5818, gDinoResource->GetText(data_0208aa54), 4, 0);
         mParallel.AddTail(mMessage);
         SelectMember(mSelected);
@@ -731,7 +989,7 @@ void DinoUiOrganizationMenu::PickSlot(int slot) {
     if (creature.parts[0].level != 0) {
         mSelected = slot + 5;
         mUnk23C = TRUE;
-        func_ov007_0217fb94(this, 1);
+        SetHelpMode(1);
         mMessage = new DinoCommonWindowMessage(data_020b5818, gDinoResource->GetText(data_0208aa54), 4, 0);
         mParallel.AddTail(mMessage);
         SelectMember(mSelected);
@@ -745,7 +1003,7 @@ extern const u32 data_0208aa50;
 void DinoUiOrganizationMenu::HandleMemberResult() {
     if (mResult == 11) {
         mUnk23C = TRUE;
-        func_ov007_0217fb94(this, 2);
+        SetHelpMode(2);
         mMessage = new DinoCommonWindowMessage(data_020b5818, gDinoResource->GetText(data_0208aa50), 4, 0);
         mParallel.AddTail(mMessage);
         SelectMember(mSelected);
@@ -858,7 +1116,7 @@ void DinoUiOrganizationMenu::ClearList() {
 }
 
 void DinoUiOrganizationMenu::RestoreFocus() {
-    func_ov007_0217fb94(this, 0);
+    SetHelpMode(0);
     EnableAll();
     if (mSelected < 5) {
         mListItems[mSelected]->PlayNormal();
@@ -976,7 +1234,7 @@ void DinoUiOrganizationMenu::RemoveMember() {
 
 void DinoUiOrganizationMenu::SetMember(u8 index, u8 member) {
     mUnk23C = FALSE;
-    func_ov007_0217fb94(this, 0);
+    SetHelpMode(0);
     u8 old = mTeam.slots[member];
     int i = FindCreature(old);
     mTeam.slots[member] = mCreatures[index];
@@ -1046,6 +1304,193 @@ void DinoUiOrganizationMenu::LinkSlots() {
     mSlotsLinked = TRUE;
 }
 
+extern const u32 data_0208a6a4, data_0208a6a8, data_0208a6ac, data_0208a6b0, data_0208a6b4, data_0208a6b8, data_0208a6bc, data_0208a6c0, data_0208a6c4, data_0208a6c8, data_0208a6cc, data_0208a6d0, data_0208a6d4, data_0208a6d8, data_0208a6dc, data_0208a6e0, data_0208a6e4, data_0208a6e8, data_0208a6ec, data_0208a6f0, data_0208a6f4, data_0208a6f8, data_0208a6fc, data_0208a700, data_0208a704, data_0208a74c, data_0208a750, data_0208a754, data_0208a758, data_0208a75c, data_0208a760, data_0208a764, data_0208a768, data_0208a76c;
+extern MRect data_020b5950, data_020b5960, data_020b5970, data_020b5980, data_020b5990, data_020b59a0, data_020b59b0, data_020b59c0, data_020b59d0, data_020b59e0, data_020b59f0, data_020b5a00, data_020b5a10, data_020b5a20, data_020b5a30, data_020b5a40, data_020b5a50, data_020b5a60, data_020b5a70, data_020b5a80;
+
+// The help areas of the top screen's details panel, by what it shows (as DinoUiOrderSelectMenu::ShowPage).
+void DinoUiOrganizationMenu::UpdateDetails(u8 page) {
+    u8 mode;
+    if (page == 0) {
+        return;
+    }
+    if (page != 0xFF) {
+        mUnk255 = page;
+    }
+    mode = 0;
+    switch (mTab) {
+    case 0:
+        mode = 0;
+        break;
+    case 1:
+    case 2:
+        mode = 1;
+        break;
+    case 3:
+        if (mUnk255 != 0) {
+            int index = (mUnk255 - 1) * 4 + 1;
+            u8 uncleanable = mKasekiDefs.Get()->GetDef(index)->IsUncleanable();
+            u32 part = mKasekiDefs.Get()->GetDef(index)->GetUnk38();
+            if (uncleanable) {
+                mode = part + 2;
+            } else {
+                mode = 2;
+            }
+        } else {
+            mode = 2;
+        }
+        break;
+    }
+    if (mUnk254 == mode) {
+        return;
+    }
+    mUnk254 = mode;
+    mUnk24C->Clear();
+    switch (mUnk254) {
+    case 0:
+        mUnk24C->AddTail(mPageHelps[0] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5950, std::string(gDinoResource->GetText(data_0208a76c))));
+        mUnk24C->AddTail(mPageHelps[1] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5960, std::string(gDinoResource->GetText(data_0208a768))));
+        mUnk24C->AddTail(mPageHelps[2] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5970, std::string(gDinoResource->GetText(data_0208a764))));
+        mUnk24C->AddTail(new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5980, std::string(gDinoResource->GetText(data_0208a760))));
+        mUnk24C->AddTail(mPageHelps[4] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5990, std::string(gDinoResource->GetText(data_0208a75c))));
+        mUnk24C->AddTail(mPageHelps[5] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b59a0, std::string(gDinoResource->GetText(data_0208a758))));
+        mUnk24C->AddTail(mPageHelps[6] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b59b0, std::string(gDinoResource->GetText(data_0208a754))));
+        mUnk24C->AddTail(mPageHelps[7] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b59c0, std::string(gDinoResource->GetText(data_0208a750))));
+        mUnk24C->AddTail(mPageHelps[8] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b59d0, std::string(gDinoResource->GetText(data_0208a74c))));
+        AddEntry((u32)mHelp26C, 2, (u32)mPageHelps[0]);
+        AddEntry((u32)mHelp270, 2, (u32)mPageHelps[0]);
+        AddEntry((u32)mPageHelps[0], 2, (u32)mPageHelps[1]);
+        AddEntry((u32)mPageHelps[0], 3, 0);
+        AddEntry((u32)mPageHelps[0], 1, 0);
+        AddEntry((u32)mPageHelps[1], 4, (u32)mPageHelps[0]);
+        AddEntry((u32)mPageHelps[1], 1, (u32)mPageHelps[2]);
+        AddEntry((u32)mPageHelps[2], 1, 0);
+        AddEntry((u32)mPageHelps[4], 1, 0);
+        AddEntry((u32)mPageHelps[5], 2, (u32)mPageHelps[7]);
+        AddEntry((u32)mPageHelps[6], 1, 0);
+        AddEntry((u32)mPageHelps[7], 3, 0);
+        AddEntry((u32)mPageHelps[7], 1, 0);
+        AddEntry((u32)mPageHelps[8], 3, 0);
+        AddEntry((u32)mPageHelps[8], 1, 0);
+        break;
+    case 1:
+        mUnk24C->AddTail(new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b59e0, std::string(gDinoResource->GetText(data_0208a704))));
+        mUnk24C->AddTail(mPageHelps[1] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b59f0, std::string(gDinoResource->GetText(data_0208a700))));
+        AddEntry((u32)mPageHelps[1], 2, (u32)mHelps[0]);
+        break;
+    case 2:
+        mUnk24C->AddTail(mPageHelps[0] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a00, std::string(gDinoResource->GetText(data_0208a6fc))));
+        mUnk24C->AddTail(new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a10, std::string(gDinoResource->GetText(data_0208a6f8))));
+        mUnk24C->AddTail(new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a20, std::string(gDinoResource->GetText(data_0208a6f4))));
+        mUnk24C->AddTail(mPageHelps[3] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a30, std::string(gDinoResource->GetText(data_0208a6f0))));
+        mUnk24C->AddTail(mPageHelps[4] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a40, std::string(gDinoResource->GetText(data_0208a6e0))));
+        mUnk24C->AddTail(mPageHelps[5] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a50, std::string(gDinoResource->GetText(data_0208a6ec))));
+        mUnk24C->AddTail(mPageHelps[6] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a60, std::string(gDinoResource->GetText(data_0208a6e8))));
+        mUnk24C->AddTail(mPageHelps[7] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a70, std::string(gDinoResource->GetText(data_0208a6e4))));
+        AddEntry((u32)mPageHelps[0], 2, (u32)mPageHelps[4]);
+        AddEntry((u32)mPageHelps[3], 2, (u32)mPageHelps[4]);
+        AddEntry((u32)mPageHelps[4], 4, (u32)mPageHelps[0]);
+        AddEntry((u32)mPageHelps[4], 3, 0);
+        AddEntry((u32)mPageHelps[4], 1, 0);
+        AddEntry((u32)mPageHelps[5], 3, 0);
+        AddEntry((u32)mPageHelps[5], 1, 0);
+        AddEntry((u32)mPageHelps[6], 3, 0);
+        AddEntry((u32)mPageHelps[6], 1, 0);
+        AddEntry((u32)mPageHelps[7], 3, 0);
+        AddEntry((u32)mPageHelps[7], 1, 0);
+        break;
+    case 3:
+    case 4:
+    case 5:
+        switch (mUnk254) {
+        case 3:
+            mUnk24C->AddTail(mPageHelps[0] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a80, std::string(gDinoResource->GetText(data_0208a6dc))));
+            mUnk24C->AddTail(mPageHelps[1] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a40, std::string(gDinoResource->GetText(data_0208a6cc))));
+            mUnk24C->AddTail(mPageHelps[2] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a50, std::string(gDinoResource->GetText(data_0208a6d8))));
+            mUnk24C->AddTail(mPageHelps[3] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a60, std::string(gDinoResource->GetText(data_0208a6d4))));
+            mUnk24C->AddTail(mPageHelps[4] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a70, std::string(gDinoResource->GetText(data_0208a6d0))));
+            break;
+        case 4:
+            mUnk24C->AddTail(mPageHelps[0] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a80, std::string(gDinoResource->GetText(data_0208a6c8))));
+            mUnk24C->AddTail(mPageHelps[1] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a40, std::string(gDinoResource->GetText(data_0208a6c4))));
+            mUnk24C->AddTail(mPageHelps[2] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a50, std::string(gDinoResource->GetText(data_0208a6c0))));
+            mUnk24C->AddTail(mPageHelps[3] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a60, std::string(gDinoResource->GetText(data_0208a6bc))));
+            mUnk24C->AddTail(mPageHelps[4] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a70, std::string(gDinoResource->GetText(data_0208a6b8))));
+            break;
+        case 5:
+            mUnk24C->AddTail(mPageHelps[0] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a80, std::string(gDinoResource->GetText(data_0208a6b4))));
+            mUnk24C->AddTail(mPageHelps[1] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a40, std::string(gDinoResource->GetText(data_0208a6b0))));
+            mUnk24C->AddTail(mPageHelps[2] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a50, std::string(gDinoResource->GetText(data_0208a6ac))));
+            mUnk24C->AddTail(mPageHelps[3] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a60, std::string(gDinoResource->GetText(data_0208a6a8))));
+            mUnk24C->AddTail(mPageHelps[4] = new DinoHelpDummyItem(gLcd->GetTopDisplay(), data_020b5a70, std::string(gDinoResource->GetText(data_0208a6a4))));
+            break;
+        }
+        AddEntry((u32)mHelp26C, 2, (u32)mPageHelps[0]);
+        AddEntry((u32)mPageHelps[0], 3, 0);
+        AddEntry((u32)mPageHelps[0], 1, 0);
+        AddEntry((u32)mPageHelps[1], 3, 0);
+        AddEntry((u32)mPageHelps[1], 1, 0);
+        AddEntry((u32)mPageHelps[2], 3, 0);
+        AddEntry((u32)mPageHelps[2], 1, 0);
+        AddEntry((u32)mPageHelps[3], 3, 0);
+        AddEntry((u32)mPageHelps[3], 1, 0);
+        AddEntry((u32)mPageHelps[4], 3, 0);
+        AddEntry((u32)mPageHelps[4], 1, 0);
+        break;
+    }
+}
+
+extern const u32 data_0208a680, data_0208a684, data_0208a688, data_0208a68c, data_0208a690, data_0208a70c, data_0208a738, data_0208a73c, data_0208a740, data_0208a744;
+
+// Swaps the help areas for the mode: the list (0), a member menu (1) or a slot menu (2).
+void DinoUiOrganizationMenu::SetHelpMode(int mode) {
+    RemoveEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mButtons[3], 2);
+    RemoveEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mButtons[0], 1);
+    RemoveEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mUnkB8, 3);
+    mUnk250->Clear();
+    switch (mode) {
+    case 0:
+        mUnk250->AddTail(mHelps[1] = new DinoHelpDummyItem(GetDisplay(), MRect(0x1C, 0x16, 0x47, 0x3A), std::string(gDinoResource->GetText(data_0208a744))));
+        mUnk250->AddTail(new DinoHelpDummyItem(GetDisplay(), MRect(0x4A, 0x16, 0x9B, 0x3A), std::string(gDinoResource->GetText(data_0208a740))));
+        mUnk250->AddTail(mHelps[3] = new DinoHelpDummyItem(GetDisplay(), MRect(0xA4, 0x16, 0xEE, 0x3A), std::string(gDinoResource->GetText(data_0208a73c))));
+        mUnk250->AddTail(mHelps[4] = new DinoHelpDummyItem(GetDisplay(), MRect(0xF, 0x41, 0xEE, 0x9E), std::string(gDinoResource->GetText(data_0208a738))));
+        AddEntry((u32)mHelps[1], 2, (u32)mHelps[4]);
+        AddEntry((u32)mHelps[3], 4, (u32)mHelps[0]);
+        AddEntry((u32)mHelps[3], 2, (u32)mHelps[4]);
+        AddEntry((u32)mHelps[5], 3, (u32)mHelps[4]);
+        AddEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mButtons[0], 4, (u32)mHelps[4]);
+        AddEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mButtons[4], 4, (u32)mHelps[4]);
+        ((DinoUiOrganizationMenuItem *)mUnkB8)->mTextId = data_0208a70c;
+        mUnkBC->DinoHelpItem::Enable();
+        break;
+    case 1:
+        mUnk250->AddTail(mHelps[1] = new DinoHelpDummyItem(GetDisplay(), MRect(0x1B, 0x15, 0xEF, 0x3C), std::string(gDinoResource->GetText(data_0208a690))));
+        mUnk250->AddTail(mHelps[2] = new DinoHelpDummyItem(GetDisplay(), MRect(0xE, 0x42, 0xEE, 0x9F), std::string(gDinoResource->GetText(data_0208a68c))));
+        AddEntry((u32)mHelps[1], 4, (u32)mHelps[0]);
+        AddEntry((u32)mHelps[5], 3, (u32)mHelps[2]);
+        AddEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mButtons[0], 4, (u32)mHelps[2]);
+        AddEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mButtons[4], 4, (u32)mHelps[2]);
+        AddEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mButtons[3], 2, (u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mUnkB8);
+        AddEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mButtons[0], 1, (u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mUnkB8);
+        AddEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mUnkB8, 3, (u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mButtons[0]);
+        ((DinoUiOrganizationMenuItem *)mUnkB8)->mTextId = data_0208a688;
+        mUnkBC->DinoHelpItem::Disable();
+        break;
+    case 2:
+        mUnk250->AddTail(mHelps[1] = new DinoHelpDummyItem(GetDisplay(), MRect(0x1B, 0x15, 0xEF, 0x3C), std::string(gDinoResource->GetText(data_0208a684))));
+        mUnk250->AddTail(mHelps[2] = new DinoHelpDummyItem(GetDisplay(), MRect(0xE, 0x42, 0xEE, 0x9F), std::string(gDinoResource->GetText(data_0208a680))));
+        AddEntry((u32)mHelps[1], 4, (u32)mHelps[0]);
+        AddEntry((u32)mHelps[5], 3, (u32)mHelps[2]);
+        AddEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mButtons[0], 4, (u32)mHelps[2]);
+        AddEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mButtons[4], 4, (u32)mHelps[2]);
+        AddEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mButtons[3], 2, (u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mUnkB8);
+        AddEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mButtons[0], 1, (u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mUnkB8);
+        AddEntry((u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mUnkB8, 3, (u32)(DinoHelpItem *)(DinoUiOrganizationMenuItem *)mButtons[0]);
+        ((DinoUiOrganizationMenuItem *)mUnkB8)->mTextId = data_0208a688;
+        mUnkBC->DinoHelpItem::Disable();
+        break;
+    }
+}
+
 void DinoUiOrganizationMenu::UpdateTeamTech() {
     if (mTeam.slots[0] != 0) {
         mUnkBC->mMotion->GetUnit()->SetMode(1);
@@ -1073,7 +1518,6 @@ void DinoUiOrganizationMenu::Refresh() {
     FocusNearestItem(GetCursor());
 }
 
-extern "C" MTask *func_ov007_0217d1c0(DinoUiOrganizationMenu *menu, DinoTeam *saved);
 extern const u32 data_0208aa38, data_0208aa3c;
 
 // Fades out and exits once the 3D model is done.
@@ -1145,10 +1589,87 @@ void DinoUiOrganizationMenu::Back() {
         if (DinoTeamDiffers(&mTeam, &saved)) {
             mSerial.AddTail(
                 new DinoCommonWindowMessageBox(MPoint(0x80, 0x60), gDinoResource->GetText(data_0208aa3c), 4));
-            mSerial.AddTail(func_ov007_0217d1c0(this, &saved));
+            mSerial.AddTail(CreateRevertTasks(&saved));
         }
     }
     Leave();
+}
+
+// Where a list slot is on the page.
+static inline MPoint DinoOrgSlotPos(int slot) {
+    int row = slot / 5;
+    int column = slot % 5;
+    MPoint pos;
+    pos.x = data_ov007_0218ebec.slotX + data_ov007_0218ebec.slotColumnX * column + data_ov007_0218ebec.slotRowX * row;
+    pos.y = data_ov007_0218ebec.slotY + data_ov007_0218ebec.slotColumnY * column + data_ov007_0218ebec.slotRowY * row;
+    return pos;
+}
+
+// Backing out of changes: each changed member flies back to the list (or to the slot it came from), and each saved
+// member flies back into its slot (a medal made for it if its page isn't showing).
+MTask *DinoUiOrganizationMenu::CreateRevertTasks(DinoTeam *saved) {
+    MParallelTaskSet *moves = new MParallelTaskSet(TRUE);
+    for (int i = 0; i < 5; i++) {
+        if (mTeam.slots[i] == saved->slots[i]) {
+            continue;
+        }
+        if (mTeam.slots[i] != 0) {
+            int j = 5;
+            for (int k = 0; k < 5; k++) {
+                if (mTeam.slots[i] == saved->slots[k]) {
+                    j = k;
+                }
+            }
+            if (j != 5) {
+                moves->AddTail(mListItems[i]->CreateFlyInTask(data_ov007_0218ef0c[j]));
+            } else {
+                int index = std::find(mCreatures.begin(), mCreatures.end(), mTeam.slots[i]) - mCreatures.begin();
+                if (index / 15 < mPage) {
+                    moves->AddTail(mListItems[i]->CreateFlyInTask(data_ov007_0218ecbc));
+                } else if (index / 15 > mPage) {
+                    moves->AddTail(mListItems[i]->CreateFlyInTask(data_ov007_0218ecc4));
+                } else {
+                    moves->AddTail(mListItems[i]->CreateFlyInTask(DinoOrgSlotPos(index % 15)));
+                }
+            }
+        }
+        u8 old = saved->slots[i];
+        if (old == 0) {
+            continue;
+        }
+        int k, j;
+        j = 5;
+        for (k = 0; k < 5; k++) {
+            if (old == mTeam.slots[k]) {
+                j = k;
+            }
+        }
+        if (j != 5) {
+            continue;
+        }
+        int index = std::find(mCreatures.begin(), mCreatures.end(), saved->slots[i]) - mCreatures.begin();
+        if (index / 15 == mPage) {
+            moves->AddTail(mSlots[index % 15]->CreateFlyInTask(data_ov007_0218ef0c[i]));
+            continue;
+        }
+        DinoCreatureState creature;
+        gDinoBackup->GetCreature(old, &creature);
+        u8 maxed;
+        if (GetCreatureLevel(creature) == 12) {
+            maxed = TRUE;
+        } else {
+            maxed = FALSE;
+        }
+        DinoUiPartsReviverMedalButton *button;
+        if (index / 15 < mPage) {
+            button = new DinoUiPartsReviverMedalButton(mOam, data_ov007_0218ecbc, saved->slots[i], maxed, 0);
+        } else {
+            button = new DinoUiPartsReviverMedalButton(mOam, data_ov007_0218ecc4, saved->slots[i], maxed, 0);
+        }
+        AddItem(button);
+        moves->AddTail(button->CreateFlyInTask(data_ov007_0218ef0c[i]));
+    }
+    return moves;
 }
 
 void DinoUiOrganizationMenu::CreateSlots() {
@@ -1243,10 +1764,251 @@ template void std::__vec_deleter<MMotionFile, std::allocator<MMotionFile> >::sub
 template void std::__vec_deleter<u32, std::allocator<u32> >::assign<u32 *>(u32 *first, u32 *last, Metrowerks::int2type<true>);
 
 // The list's sorts (the game emits the whole stable_sort machinery here, after SetSort's caller).
-// NONMATCHING: std::__inplace_merge, std::__stable_sort_move, std::__insertion_sort_move and std::get_temporary_buffer,
-// as in ov006_02178b80.cpp.
-template void std::stable_sort(std::vector<u32>::iterator, std::vector<u32>::iterator, DinoCreatureByFunc_0D);
+namespace std {
+template <> pair<u32 *, ptrdiff_t> get_temporary_buffer<u32>(ptrdiff_t len) {
+    pair<u32 *, ptrdiff_t> result(0, *(const long *)((const u8 *)data_ov007_0218e9ec + 0x54));
+    while (len > 0) {
+        result.first = (u32 *)::operator new[](len * sizeof(u32), nothrow);
+        if (result.first != 0) {
+            result.second = len;
+            return result;
+        }
+        len /= 2;
+    }
+    return result;
+}
+} // namespace std
+template void std::stable_sort(std::vector<u32>::iterator, std::vector<u32>::iterator, DinoCreatureByUnk0D);
 template void std::stable_sort(std::vector<u32>::iterator, std::vector<u32>::iterator, DinoCreatureByFunc_02031104);
 template void std::stable_sort(std::vector<u32>::iterator, std::vector<u32>::iterator, DinoCreatureByLevel);
 template void std::stable_sort(std::vector<u32>::iterator, std::vector<u32>::iterator, DinoCreatureByUnk88);
 template void std::stable_sort(std::vector<u32>::iterator, std::vector<u32>::iterator, DinoCreatureByVoice);
+
+// The file's static initialization (see dino_static_init.h), as in the medal menu's; then the tab backgrounds.
+extern "C" u32 data_ov007_0218eaec[];
+extern "C" u32 data_ov007_0218ecec[];
+extern "C" u32 data_ov007_0218ee6c[];
+extern "C" u32 data_ov007_0218ef14[];
+extern "C" u32 data_ov007_0218ef1c[];
+extern "C" u32 data_ov007_0218ef24[];
+extern "C" u32 data_ov007_0218ef2c[];
+extern "C" u32 data_ov007_0218ef6c[];
+extern "C" u32 data_ov007_0218efec[];
+extern "C" u32 data_ov007_0218f06c[];
+extern "C" u32 data_ov007_0218f0ec[];
+extern "C" u32 data_ov007_0218f16c[];
+extern "C" u32 _ZTI26DinoUiPartsTabIconMenuItem_ov007[];
+static struct DinoUiOrganizationMenuStaticInit {
+    DinoUiOrganizationMenuStaticInit() {
+        DINO_POOL_WORD(data_ov007_0218ecec, 0x68) = 0x80;
+        DINO_POOL_WORD(data_ov007_0218ecec, 0x6C) = 0xB0;
+        DINO_POOL_WORD(data_ov007_0218ecec, 0x70) = 8;
+        DINO_POOL_WORD(data_ov007_0218ecec, 0x74) = 0x96;
+        DINO_POOL_WORD(data_ov007_0218ecec, 0x78) = 0x40;
+        DINO_POOL_WORD(data_ov007_0218ecec, 0x7C) = 0x70;
+        {
+            s32 v = DINO_POOL_WORD(data_ov007_0218e9ec, 0x4C);
+            DINO_POOL_WORD(data_ov007_0218ef6c, 0x70) = v;
+            DINO_POOL_WORD(data_ov007_0218ef6c, 0x74) = v;
+        }
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x78) = DINO_POOL_WORD(data_ov007_0218eaec, 0x34);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x7C) = DINO_POOL_WORD(data_ov007_0218eaec, 0x7C);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x0) = DINO_POOL_WORD(data_ov007_0218ebec, 0x1C);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x4) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x6C);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x8) = DINO_POOL_WORD(data_ov007_0218eaec, 0x38);
+        DINO_POOL_WORD(data_ov007_0218efec, 0xC) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x68);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x10) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x54);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x14) = DINO_POOL_WORD(data_ov007_0218ebec, 0x2C);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x18) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x8);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x1C) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x24);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x20) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x18);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x24) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x5C);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x28) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x10);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x2C) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x8);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x30) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x6C);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x34) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x14);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x38) = DINO_POOL_WORD(data_ov007_0218ebec, 0x30);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x3C) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x60);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x40) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x7C);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x44) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x30);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x48) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x78);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x4C) = DINO_POOL_WORD(data_ov007_0218eaec, 0x14);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x50) = DINO_POOL_WORD(data_ov007_0218eb6c, 0xC);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x54) = DINO_POOL_WORD(data_ov007_0218ebec, 0x20);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x58) = DINO_POOL_WORD(data_ov007_0218ebec, 0x10);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x5C) = DINO_POOL_WORD(data_ov007_0218ebec, 0x34);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x60) = DINO_POOL_WORD(data_ov007_0218ebec, 0x28);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x64) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x2C);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x68) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x10);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x6C) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x64);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x70) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x28);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x74) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x60);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x78) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x5C);
+        DINO_POOL_WORD(data_ov007_0218efec, 0x7C) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x60);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x0) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x54);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x4) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x58);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x8) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x50);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0xC) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x40);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x10) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x48);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x14) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x1C);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x18) = DINO_POOL_WORD(data_ov007_0218eaec, 0x40);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x1C) = DINO_POOL_WORD(data_ov007_0218eaec, 0x28);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x20) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x40);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x24) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x34);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x28) = DINO_POOL_WORD(data_ov007_0218eaec, 0x50);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x2C) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x30);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x30) = DINO_POOL_WORD(data_ov007_0218eaec, 0x5C);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x34) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x74);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x38) = DINO_POOL_WORD(data_ov007_0218eaec, 0x64);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x3C) = DINO_POOL_WORD(data_ov007_0218eaec, 0x54);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x40) = DINO_POOL_WORD(data_ov007_0218ebec, 0x0);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x44) = DINO_POOL_WORD(data_ov007_0218eaec, 0x6C);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x48) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x34);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x4C) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x2C);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x50) = DINO_POOL_WORD(data_ov007_0218eaec, 0x70);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x54) = DINO_POOL_WORD(data_ov007_0218eaec, 0x78);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x58) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x3C);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x5C) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x44);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x60) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x40);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x64) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x0);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x68) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x1C);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x6C) = DINO_POOL_WORD(data_ov007_0218eaec, 0x2C);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x70) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x18);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x74) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x38);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x78) = DINO_POOL_WORD(data_ov007_0218eaec, 0x24);
+        DINO_POOL_WORD(data_ov007_0218f06c, 0x7C) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x64);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x0) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x4C);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x4) = DINO_POOL_WORD(data_ov007_0218eaec, 0x60);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x8) = DINO_POOL_WORD(data_ov007_0218eaec, 0x4C);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0xC) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x64);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x10) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x50);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x14) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x0);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x18) = DINO_POOL_WORD(data_ov007_0218eaec, 0x68);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x1C) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x10);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x20) = DINO_POOL_WORD(data_ov007_0218eaec, 0xC);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x24) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x18);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x28) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x5C);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x2C) = DINO_POOL_WORD(data_ov007_0218eaec, 0x74);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x30) = DINO_POOL_WORD(data_ov007_0218eaec, 0x3C);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x34) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x48);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x38) = DINO_POOL_WORD(data_ov007_0218eaec, 0x10);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x3C) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x24);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x40) = DINO_POOL_WORD(data_ov007_0218ebec, 0x8);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x44) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x78);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x48) = DINO_POOL_WORD(data_ov007_0218eaec, 0x20);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x4C) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x70);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x50) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x28);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x54) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x7C);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x58) = DINO_POOL_WORD(data_ov007_0218eaec, 0x48);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x5C) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x68);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x60) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x78);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x64) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x70);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x68) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x7C);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x6C) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x4);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x70) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x1C);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x74) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x20);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x78) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x70);
+        DINO_POOL_WORD(data_ov007_0218f0ec, 0x7C) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x50);
+        DINO_POOL_WORD(data_ov007_0218f16c, 0x0) = DINO_POOL_WORD(data_ov007_0218ebec, 0xC);
+        DINO_POOL_WORD(data_ov007_0218f16c, 0x4) = DINO_POOL_WORD(data_ov007_0218eaec, 0x4);
+        DINO_POOL_WORD(data_ov007_0218f16c, 0x8) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x68);
+        DINO_POOL_WORD(data_ov007_0218f16c, 0xC) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x30);
+        DINO_POOL_WORD(data_ov007_0218f16c, 0x10) = DINO_POOL_WORD(data_ov007_0218e9ec, 0xC);
+        DINO_POOL_WORD(data_ov007_0218f16c, 0x14) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x8);
+        DINO_POOL_WORD(data_ov007_0218f16c, 0x18) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x14);
+        {
+            s32 v = DINO_POOL_WORD(data_ov007_0218e9ec, 0x44);
+            DINO_POOL_WORD(_ZTI26DinoUiPartsTabIconMenuItem_ov007, 0x78) = v;
+            DINO_POOL_WORD(_ZTI26DinoUiPartsTabIconMenuItem_ov007, 0x7C) = v;
+        }
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x0) = DINO_POOL_WORD(data_ov007_0218ebec, 0x18);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x4) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x3C);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x8) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x14);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0xC) = DINO_POOL_WORD(data_ov007_0218ebec, 0x4);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x10) = DINO_POOL_WORD(data_ov007_0218ebec, 0x14);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x14) = DINO_POOL_WORD(data_ov007_0218ebec, 0x24);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x18) = DINO_POOL_WORD(data_ov007_0218eaec, 0x0);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x1C) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x58);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x20) = DINO_POOL_WORD(data_ov007_0218eaec, 0x8);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x24) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x3C);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x28) = DINO_POOL_WORD(data_ov007_0218eaec, 0x18);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x2C) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x24);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x30) = DINO_POOL_WORD(data_ov007_0218eaec, 0x30);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x34) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x20);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x38) = DINO_POOL_WORD(data_ov007_0218eaec, 0x44);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x3C) = DINO_POOL_WORD(data_ov007_0218ea6c, 0xC);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x40) = DINO_POOL_WORD(data_ov007_0218e9ec, 0x48);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x44) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x28);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x48) = DINO_POOL_WORD(data_ov007_0218eaec, 0x58);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x4C) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x38);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x50) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x4C);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x54) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x74);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x58) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x4);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x5C) = DINO_POOL_WORD(data_ov007_0218eaec, 0x1C);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x60) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x74);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x64) = DINO_POOL_WORD(data_ov007_0218eb6c, 0x20);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x68) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x6C);
+        DINO_POOL_WORD(data_ov007_0218ef6c, 0x6C) = DINO_POOL_WORD(data_ov007_0218ea6c, 0x2C);
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x40) = 0x2B;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x44) = 0x50;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x48) = 0x2D;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x4C) = 0;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x50) = 0;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x54) = 0x20;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x58) = -0x1B;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x5C) = -0xE;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x60) = 0x28;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x64) = 4;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x68) = 0x13;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x6C) = 0xB3;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x70) = 0x1B;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x74) = 0;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x78) = 0x13;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x7C) = 0x9E;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x80) = 0x2D;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x84) = 0;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x88) = 0x80;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x8c) = 0x60;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x90) = 0x79;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x94) = 0x74;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x98) = 0x87;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0x9c) = 0x74;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xa0) = 0xF7;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xa4) = 0x97;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xa8) = 0;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xac) = 0xB0;
+        DINO_POOL_WORD(_ZTI26DinoUiPartsTabIconMenuItem_ov007, 0x20) = 0x33;
+        DINO_POOL_WORD(_ZTI26DinoUiPartsTabIconMenuItem_ov007, 0x24) = 0x29;
+        DINO_POOL_WORD(data_ov007_0218ef14, 0x0) = 0x60;
+        DINO_POOL_WORD(data_ov007_0218ef14, 0x4) = 0x29;
+        volatile s32 *p = (volatile s32 *) &data_ov007_0218ef1c;
+        p[0x0 / 4] = 0x85;
+        p[0x4 / 4] = 0x29;
+        p = (volatile s32 *) &data_ov007_0218ef24;
+        p[0x0 / 4] = 0xB7;
+        p[0x4 / 4] = 0x29;
+        p = (volatile s32 *) &data_ov007_0218ef2c;
+        p[0x0 / 4] = 0xDB;
+        p[0x4 / 4] = 0x29;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xb0) = -0x28;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xb4) = 0x1C;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xb8) = -0x20;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xbc) = 8;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xc0) = -6;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xc4) = 0xC;
+        DINO_POOL_WORD(data_ov007_0218ee6c, 0x8) = DINO_POOL_WORD(_ZTI26DinoUiPartsTabIconMenuItem_ov007, 0x20);
+        DINO_POOL_WORD(data_ov007_0218ee6c, 0xC) = DINO_POOL_WORD(_ZTI26DinoUiPartsTabIconMenuItem_ov007, 0x24);
+        DINO_POOL_WORD(data_ov007_0218ee6c, 0x10) = DINO_POOL_WORD(_ZTI26DinoUiPartsTabIconMenuItem_ov007, 0x28);
+        DINO_POOL_WORD(data_ov007_0218ee6c, 0x14) = DINO_POOL_WORD(_ZTI26DinoUiPartsTabIconMenuItem_ov007, 0x2C);
+        DINO_POOL_WORD(data_ov007_0218ee6c, 0x18) = DINO_POOL_WORD(_ZTI26DinoUiPartsTabIconMenuItem_ov007, 0x30);
+        DINO_POOL_WORD(data_ov007_0218ee6c, 0x1C) = DINO_POOL_WORD(_ZTI26DinoUiPartsTabIconMenuItem_ov007, 0x34);
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xc8) = 0x120;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xcc) = 0x29;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xd0) = -0x20;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xd4) = 0x29;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xd8) = 0x120;
+        DINO_POOL_WORD(data_ov007_0218ebec, 0xdc) = 0x29;
+    }
+} sDinoUiOrganizationMenuStaticInit;
+
+std::string data_ov007_0218ef34[4] = {"image/bg_hensei_0", "image/bg_hensei_1", "image/bg_hensei_2", "image/bg_hensei_3"};

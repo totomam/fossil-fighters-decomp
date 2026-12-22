@@ -132,10 +132,9 @@ public:
         mPattern = color | (color << 4);
         mBase = base;
         mTiles = tiles;
-        mSize.x = rect.right - rect.left;
-        mSize.y = rect.bottom - rect.top;
-        mOrigin.x = rect.left;
-        mOrigin.y = rect.top;
+        int h = rect.GetHeight();
+        mSize = MPoint(rect.GetWidth(), h);
+        mOrigin = rect.GetTopLeft();
     }
     virtual ~MChr16Fill();
     virtual void Transfer();

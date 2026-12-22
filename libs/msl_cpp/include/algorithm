@@ -155,8 +155,7 @@ namespace std {
             return *this;
         }
         __temp_buffer_iterator operator+(difference_type n) const {
-            __temp_buffer_iterator tmp = *this;
-            return tmp += n;
+            return __temp_buffer_iterator(*this) += n;
         }
         difference_type operator-(const __temp_buffer_iterator &x) const { return (T *)ptr_ - (T *)x.ptr_; }
         T *base() const { return (T *)ptr_; }
@@ -231,8 +230,13 @@ namespace std {
         return result;
     }
 
+    // (A TU can leave it to another file, as the game's linker did: then no weak copy lands after its caller.)
     template <class ForwardIterator>
-    ForwardIterator rotate(ForwardIterator first, ForwardIterator middle, ForwardIterator last) {
+    ForwardIterator rotate(ForwardIterator first, ForwardIterator middle, ForwardIterator last)
+#ifdef MSL_ROTATE_ELSEWHERE
+        ;
+#else
+    {
         if (first == middle) {
             return last;
         }
@@ -270,6 +274,7 @@ namespace std {
         }
         return result;
     }
+#endif
 
     template <class ForwardIterator, class T, class Compare>
     ForwardIterator __lower_bound(ForwardIterator first, ForwardIterator last, const T &value, Compare &comp) {
@@ -293,16 +298,19 @@ namespace std {
     ForwardIterator __upper_bound(ForwardIterator first, ForwardIterator last, const T &value, Compare &comp) {
         typedef typename iterator_traits<ForwardIterator>::difference_type difference_type;
         difference_type len = distance(first, last);
-        while (len > 0) {
-            ForwardIterator i = first;
-            difference_type half = len / 2;
-            advance(i, half);
-            if (!comp(value, *i)) {
-                first = ++i;
-                len -= half + 1;
-            } else {
-                len = half;
-            }
+        // A guard and a do-while: invariant comparator reads (DinoBackupEntryOrder's aid) hoist after the guard.
+        if (len > 0) {
+            do {
+                ForwardIterator i = first;
+                difference_type half = len / 2;
+                advance(i, half);
+                if (!comp(value, *i)) {
+                    first = ++i;
+                    len -= half + 1;
+                } else {
+                    len = half;
+                }
+            } while (len > 0);
         }
         return first;
     }
@@ -354,21 +362,34 @@ namespace std {
         }
     }
 
+    // An iterator's pointer (a vector iterator's is its base()).
+    template <class T> class __vec_iterator;
+    template <class T> inline T *__iter_ptr(const __vec_iterator<T> &x) {
+        return x.base();
+    }
+    template <class T> inline T *__iter_ptr(T *x) {
+        return x;
+    }
+
     template <class BidirectionalIterator, class OutputIterator, class Compare>
     OutputIterator __insertion_sort_move(BidirectionalIterator first, BidirectionalIterator last,
                                          OutputIterator result, Compare &comp) {
         typedef typename iterator_traits<OutputIterator>::value_type value_type;
-        BidirectionalIterator f = first;
+        // (A copy built from the pointer, not from first itself, stays apart from the parameter. f is initialized
+        // once before last2, which gives it the slot above last2, and again after it, which puts its store after
+        // last2's as in the game; the first store is dead.)
+        BidirectionalIterator f(__iter_ptr(first));
         __vec_iterator<value_type> last2(result.base());
+        f = BidirectionalIterator(__iter_ptr(first));
         if (!(f == last)) {
             *result = *first;
             for (++f, ++last2; f != last; ++f, ++last2) {
-                value_type *j = last2.ptr_;
-                value_type *i = j;
-                for (; i != result.base() && comp(*f, *--i); --j) {
-                    *OutputIterator(j, result.buf_) = *i;
+                __vec_iterator<value_type> j = last2;
+                __vec_iterator<value_type> i = j;
+                for (; i.ptr_ != result.base() && comp(*f, *--i); --j) {
+                    *OutputIterator(j.ptr_, result.buf_) = *i;
                 }
-                *OutputIterator(j, result.buf_) = *f;
+                *OutputIterator(j.ptr_, result.buf_) = *f;
             }
         }
         return OutputIterator(last2.ptr_, result.buf_);
@@ -392,7 +413,8 @@ namespace std {
         }
         if (len == 2) {
             RandomAccessIterator i = last;
-            if (comp(*--i, *first)) {
+            --i;
+            if (comp(*i, *first)) {
                 reverse_copy(first, last, result);
             } else {
                 copy(first, last, result);
@@ -416,6 +438,8 @@ namespace std {
                          typename iterator_traits<BidirectionalIterator>::difference_type len2,
                          BufferIterator buf_first, BufferIterator buf_last) {
         typedef typename iterator_traits<BidirectionalIterator>::difference_type difference_type;
+        BidirectionalIterator first_cut;
+        BidirectionalIterator second_cut;
         if (len1 == 0 || len2 == 0) {
             return;
         }
@@ -427,17 +451,13 @@ namespace std {
         }
         difference_type buf_len = buf_last - buf_first;
         if (len1 <= len2 && len1 <= buf_len) {
-            BufferIterator buf_end = copy(first, middle, buf_first);
-            __merge(buf_first, buf_end, middle, last, first, comp);
+            __merge(buf_first, copy(first, middle, buf_first), middle, last, first, comp);
             return;
         }
         if (len2 <= buf_len) {
-            BufferIterator buf_end = copy(middle, last, buf_first);
-            __merge_backward(first, middle, buf_first, buf_end, last, comp);
+            __merge_backward(first, middle, buf_first, copy(middle, last, buf_first), last, comp);
             return;
         }
-        BidirectionalIterator first_cut;
-        BidirectionalIterator second_cut;
         difference_type len11;
         difference_type len22;
         if (len1 <= len2) {
@@ -445,13 +465,13 @@ namespace std {
             second_cut = middle;
             advance(second_cut, len22);
             first_cut = __upper_bound(first, middle, *second_cut, comp);
-            len11 = distance(first, first_cut);
+            len11 = __distance(first, first_cut, typename iterator_traits<BidirectionalIterator>::iterator_category());
         } else {
             len11 = len1 / 2;
             first_cut = first;
             advance(first_cut, len11);
             second_cut = __lower_bound(middle, last, *first_cut, comp);
-            len22 = distance(middle, second_cut);
+            len22 = __distance(middle, second_cut, typename iterator_traits<BidirectionalIterator>::iterator_category());
         }
         middle = rotate(first_cut, middle, second_cut);
         __inplace_merge(first, first_cut, middle, comp, len11, len22, buf_first, buf_last);
@@ -467,7 +487,8 @@ namespace std {
             return;
         }
         if (len == 2) {
-            if (comp(*--last, *first)) {
+            --last;
+            if (comp(*last, *first)) {
                 swap(*first, *last);
             }
             return;
@@ -504,9 +525,9 @@ namespace std {
 
     template <class T> inline __temp_buffer<T>::__temp_buffer(ptrdiff_t len) {
         pair<T *, ptrdiff_t> p = get_temporary_buffer<T>(len);
+        data_ = p.first;
         size_ = p.second;
         n_ = 0;
-        data_ = p.first;
     }
 
     template <class RandomAccessIterator, class Compare>

@@ -26,6 +26,7 @@
 #include "m/fx32.h"
 #include "nitro/fx.h"
 #include "nitro/g2.h"
+#include <printf.h>
 
 #pragma auto_inline off
 
@@ -156,10 +157,11 @@ BOOL DinoBattleViewAbilityIcon::IsAnimating() {
     return FALSE;
 }
 
-// NONMATCHING: the game keeps the position on the stack below the offset point; ours swaps the two slots.
 MRect DinoBattleViewAbilityIcon::GetRect() {
+    MPoint p;
     MPoint pos = mMotion->GetPosition();
-    MPoint p(pos.x - mOam->mOffset.x, pos.y - mOam->mOffset.y);
+    p.x = pos.x - mOam->mOffset.x;
+    p.y = pos.y - mOam->mOffset.y;
     MRect r(-20, -20, 18, 18);
     r.Offset(p);
     return r;
@@ -171,6 +173,161 @@ BOOL DinoBattleViewAbilityIcon::IsHidden() {
 
 #pragma auto_inline on
 
+// The debug auto battle's names, the battle select's data and the side name format.
+extern "C" const char data_ov000_021962b4[];
+extern "C" const char data_ov000_021962bc[];
+extern "C" const char data_ov000_021962c4[];
+extern "C" const char data_ov000_021962e0[];
+extern const u32 kCreatureLevelLimits[2];
+
+// One side of the battle select's data: a level, two values and the creatures (id, level, a value each).
+struct DinoBattleSelectSide {
+    u32 unk00;
+    u32 unk04;
+    u32 unk08;          // 0x08
+    u32 unk0CCount;     // 0x0C
+    u32 unk0COffset;    // 0x10
+    u32 creatureCount;  // 0x14
+    u32 creatureOffset; // 0x18
+
+    u32 GetUnk0C(u32 j) const {
+        return ((const u32 *)((const u8 *)this + unk0COffset))[j];
+    }
+};
+
+struct DinoBattleSelectData {
+    u32 unk00;
+    u32 count;          // 0x04
+    u32 offset;         // 0x08: of the sides' offsets
+
+    const DinoBattleSelectSide *GetSide(u32 i) const {
+        return (const DinoBattleSelectSide *)((const u8 *)this + ((const u32 *)((const u8 *)this + offset))[i]);
+    }
+};
+
+// The parameters of a debug battle: both sides run by the CPU.
+static inline void DinoDebugBattleParams(DinoBattleParams &params) {
+    MI_CpuFill8(&params, 0, sizeof(params));
+    params.unk00 = 0;
+    params.unk08 = 2;
+    params.unk0C = 2;
+    params.unk10 = 0;
+    params.unk14 = 1;
+    params.unk18 = 0;
+    params.unk1C = 1;
+}
+
+// The creature's parts' levels for its level (as the battle select gives them).
+static inline void DinoDebugSetLevel(DinoCreaturePart *parts, int level) {
+    for (u32 j = 0; j < 4; j++) {
+        parts[j].level = 0;
+        parts[j].unk12 = 0;
+    }
+    switch (level) {
+    case 12:
+        parts[3].level += kCreatureLevelLimits[0];
+    case 11:
+        parts[3].level += kCreatureLevelLimits[0];
+    case 10:
+        parts[3].level += kCreatureLevelLimits[0];
+    case 9:
+        parts[2].level += kCreatureLevelLimits[0];
+    case 8:
+        parts[2].level += kCreatureLevelLimits[0];
+    case 7:
+        parts[2].level += kCreatureLevelLimits[0];
+    case 6:
+        parts[1].level += kCreatureLevelLimits[0];
+    case 5:
+        parts[1].level += kCreatureLevelLimits[0];
+    case 4:
+        parts[1].level += kCreatureLevelLimits[0];
+    case 3:
+        parts[0].level += kCreatureLevelLimits[0];
+    case 2:
+        parts[0].level += kCreatureLevelLimits[0];
+    case 1:
+        parts[0].level += 50;
+    }
+}
+
+// (Resized through two inlines: resize's tag temporaries then sit below both of the record push's.)
+static inline void DinoResizeVector(std::vector<DinoBattleView3DEntry> &v, u32 n) {
+    v.resize(n);
+}
+
+static inline void DinoResizeResults(std::vector<DinoBattleView3DEntry> &v, u32 n) {
+    DinoResizeVector(v, n);
+}
+
+// Plays every pair of the battle select's sides against each other, the CPU on both, counting each battle's frames.
+DebugAutoBattle::DebugAutoBattle() : MProcess(NULL) {
+    mRandom = new MRandom;
+    DinoBattleParams defaults;
+    DinoDebugBattleParams(defaults);
+    for (int side = 0; side < 2; side++) {
+        for (int i = 0; i < 3; i++) {
+            ((DinoCreatureState *)&defaults.sides[side].mCreatures[i])->index = side * 3 + i + 1;
+            DinoDebugSetLevel(((DinoCreatureState *)&defaults.sides[side].mCreatures[i])->parts, 7);
+        }
+        defaults.sides[side].mName = side != 0 ? data_ov000_021962b4 : data_ov000_021962bc;
+        defaults.sides[side].unk54 = 7;
+    }
+    std::vector<DinoBattleView3DRecord> records;
+    MResource<DinoBattleSelectData> data((std::string(data_ov000_021962c4)));
+    for (u32 i = 0; i < data.Get()->count; i++) {
+        const DinoBattleSelectSide *src = data.Get()->GetSide(i);
+        DinoBattleView3DRecord record;
+        record.unk00 = src->unk08;
+        for (int j = 0; j < src->unk0CCount && j < 2; j++) {
+            record.unk08[j] = src->GetUnk0C(j);
+        }
+        for (u32 j = 0; j < src->creatureCount; j++) {
+            const u32 *creature = (const u32 *)((const u8 *)src + src->creatureOffset) + j * 3;
+            record.creatures[j].id = creature[0];
+            record.creatures[j].level = creature[1];
+            record.creatures[j].unk08 = creature[2];
+        }
+        records.push_back(record);
+    }
+    u32 pairs = 0;
+    for (u32 a = 0; a < records.size(); a++) {
+        for (u32 b = a + 1; b < records.size(); b++) {
+            pairs++;
+        }
+    }
+    DinoResizeResults(mResults, pairs);
+    int pair = 0;
+    for (int a = 0; a < records.size(); a++) {
+        for (u32 b = a + 1; b < records.size(); b++) {
+            DinoBattleParams params;
+            DinoDebugBattleParams(params);
+            for (int side = 0; side < 2; side++) {
+                u32 index = side == 0 ? a : b;
+                char name[16];
+                OS_SPrintf(name, data_ov000_021962e0, index + 1);
+                params.sides[side].mName = name;
+                params.sides[side].unk54 = records[index].unk00;
+                params.sides[side].unk68 = records[index].unk08[0];
+                params.sides[side].unk6C = records[index].unk08[0];
+                for (int i = 0; i < 3; i++) {
+                    ((DinoCreatureState *)&params.sides[side].mCreatures[i])->index = records[index].creatures[i].id;
+                    int level = records[index].creatures[i].level;
+                    if (level > 12) {
+                        level = 12;
+                    }
+                    DinoDebugSetLevel(((DinoCreatureState *)&params.sides[side].mCreatures[i])->parts, level);
+                    params.sides[side].unk5C[(u32)a % 3] = records[index].creatures[i].unk08;
+                }
+            }
+            mResults[pair].unk[0] = a;
+            mResults[pair].unk[1] = b;
+            mSerial.AddTail(new TimeCountTask(&mResults[pair], new DinoBattle(params, (u32)&mResults[pair].unk[3], 0, NULL, NULL)));
+            pair++;
+        }
+    }
+}
+
 DebugAutoBattle::~DebugAutoBattle() {
     delete mRandom;
 }
@@ -179,9 +336,13 @@ void DebugAutoBattle::Idle() {
     Exit();
 }
 
-// NONMATCHING: 99.9%, the canvas size and the position temporaries swap stack slots.
+// The position that centers a view on the screen (its size is a temporary of this inline, below the caller's).
+static inline MPoint CenterOnScreen(MView *view) {
+    MPoint size = view->GetSize();
+    return MPoint((256 - size.x) / 2, (192 - size.y) / 2);
+}
+
 BattleSelect::BattleSelect(u32 unk74) : MProcess(NULL) {
-    MPoint size;
     mUnk74 = unk74;
     mUnk78 = 0;
     MSingleInputHub *hub = new MSingleInputHub(1);
@@ -191,10 +352,143 @@ BattleSelect::BattleSelect(u32 unk74) : MProcess(NULL) {
     mIndicator = new MIndicator(new MObjCanvas(gLcd->GetBottomDisplay(), MPoint(0x54, 0xC), gDinoResource->GetUnkTable(),
                                                TRUE),
                                 gDinoResource->CreateFont12(0, 10, 1), 0);
-    size = mIndicator->GetSize();
-    mIndicator->SetPosition(MPoint((256 - size.x) / 2, (192 - size.y) / 2));
+    mIndicator->SetPosition(CenterOnScreen(mIndicator));
     mIndicator->Show();
     mParallel.AddTail(mIndicator);
+}
+
+extern "C" const u32 data_0208a42c;          // the battle number text
+extern "C" const char data_ov000_0219622c[]; // "%s%d"-like format
+extern const u32 kCreatureLevelLimits[2];
+
+// Picks a battle by number (left/right by one, Y/X by ten, L/R by a hundred, wrapping round the battle count) and
+// starts it: A or start fills the battle parameters from the battle's data (for number 0, the parameters as they
+// are) and exits.
+void BattleSelect::Idle() {
+    if (mInput->GetPressed() & 0x20) {
+        if (--mUnk78 < 0) {
+            mUnk78 = gDinoResource->GetBattleCount() - 1;
+        }
+    }
+    if (mInput->GetPressed() & 0x10) {
+        if (++mUnk78 >= gDinoResource->GetBattleCount()) {
+            mUnk78 = 0;
+        }
+    }
+    if (mInput->GetPressed() & 0x800) {
+        if ((mUnk78 -= 10) < 0) {
+            mUnk78 = gDinoResource->GetBattleCount() - 1;
+        }
+    }
+    if (mInput->GetPressed() & 0x400) {
+        mUnk78 += 10;
+        if (mUnk78 >= gDinoResource->GetBattleCount()) {
+            mUnk78 = 0;
+        }
+    }
+    if (mInput->GetPressed() & 0x200) {
+        if ((mUnk78 -= 100) < 0) {
+            mUnk78 = gDinoResource->GetBattleCount() - 1;
+        }
+    }
+    if (mInput->GetPressed() & 0x100) {
+        mUnk78 += 100;
+        if (mUnk78 >= gDinoResource->GetBattleCount()) {
+            mUnk78 = 0;
+        }
+    }
+    char text[0x100];
+    sprintf(text, data_ov000_0219622c, gDinoResource->GetText(data_0208a42c), mUnk78);
+    mIndicator->SetText(std::string(text));
+    if (!(mInput->GetPressed() & 9)) {
+        return;
+    }
+    if (mUnk78 != 0) {
+        MResource<DinoBattleData> battle = gDinoResource->LoadBattle(mUnk78);
+        ((DinoBattleParams *) mUnk74)->unk2C = battle.Get()->unk0C;
+        ((DinoBattleParams *) mUnk74)->mScene = battle.Get()->scene;
+        ((DinoBattleParams *) mUnk74)->unk154 = battle.Get()->unk30;
+        ((DinoBattleParams *) mUnk74)->mTutorialId = battle.Get()->tutorialId;
+        ((DinoBattleParams *) mUnk74)->mLiveName = (const char *) battle.Get()->liveName;
+        ((DinoBattleParams *) mUnk74)->unk148 = battle.Get()->unk18;
+        ((DinoBattleParams *) mUnk74)->unk14C = battle.Get()->unk1C;
+        ((DinoBattleParams *) mUnk74)->unk150 = battle.Get()->unk20;
+        ((DinoBattleParams *) mUnk74)->unk158 = battle.Get()->unk4C != 0;
+        ((DinoBattleParams *) mUnk74)->unk15C = battle.Get()->unk50;
+        if (gDinoBackup->GetSystemFlag(0x2C) || battle.Get()->unk54 == -1) {
+            ((DinoBattleParams *) mUnk74)->unk160 = -1;
+        } else {
+            ((DinoBattleParams *) mUnk74)->unk160 = battle.Get()->unk54;
+        }
+        const DinoBattleSideData *enemy = battle.Get()->GetEnemy();
+        ((DinoBattleParams *) mUnk74)->sides[1].mName = gDinoResource->GetText(enemy->nameText);
+        ((DinoBattleParams *) mUnk74)->sides[1].unk54 = enemy->unk0C;
+        ((DinoBattleParams *) mUnk74)->sides[1].unk58 = enemy->unk30;
+        ((DinoBattleParams *) mUnk74)->sides[1].unk88 = enemy->unk34;
+        u32 i;
+        for (i = 0; i < enemy->creatureCount; i++) {
+            const DinoBattleCreatureData &entry = enemy->GetCreature(i);
+            ((DinoCreatureState *) &((DinoBattleParams *) mUnk74)->sides[1].mCreatures[i])->index = entry.id;
+            int level = entry.level;
+            DinoCreaturePart *parts =
+                ((DinoCreatureState *) &((DinoBattleParams *) mUnk74)->sides[1].mCreatures[i])->parts;
+            if (level > 12) {
+                level = 12;
+            }
+            for (u32 j = 0; j < 4; j++) {
+                parts[j].level = 0;
+                parts[j].unk12 = 0;
+            }
+            switch (level) {
+            case 12:
+                parts[3].level += kCreatureLevelLimits[0];
+            case 11:
+                parts[3].level += kCreatureLevelLimits[0];
+            case 10:
+                parts[3].level += kCreatureLevelLimits[0];
+            case 9:
+                parts[2].level += kCreatureLevelLimits[0];
+            case 8:
+                parts[2].level += kCreatureLevelLimits[0];
+            case 7:
+                parts[2].level += kCreatureLevelLimits[0];
+            case 6:
+                parts[1].level += kCreatureLevelLimits[0];
+            case 5:
+                parts[1].level += kCreatureLevelLimits[0];
+            case 4:
+                parts[1].level += kCreatureLevelLimits[0];
+            case 3:
+                parts[0].level += kCreatureLevelLimits[0];
+            case 2:
+                parts[0].level += kCreatureLevelLimits[0];
+            case 1:
+                parts[0].level += 50;
+            }
+            ((DinoBattleParams *) mUnk74)->sides[1].mCreatures[i].unk14 = entry.unk08;
+        }
+        for (; i < 3; i++) {
+            ((DinoCreatureState *) &((DinoBattleParams *) mUnk74)->sides[1].mCreatures[i])->index = 0;
+        }
+        for (u32 i = 0; i < enemy->unk10; i++) {
+            ((DinoBattleParams *) mUnk74)->sides[1].unk5C[i] = enemy->GetUnk14()[i];
+        }
+        for (u32 i = 0; i < enemy->unk28; i++) {
+            (&((DinoBattleParams *) mUnk74)->sides[1].unk68)[i] = enemy->GetUnk2C()[i];
+        }
+        for (u32 i = 0; i < enemy->unk18; i++) {
+            (&((DinoBattleParams *) mUnk74)->sides[1].unk7C)[i] = enemy->GetUnk1C()[i];
+        }
+        for (u32 i = 0; i < enemy->unk20; i++) {
+            ((DinoBattleParams *) mUnk74)->sides[1].mLevels[i] = enemy->GetUnk24()[i];
+        }
+        ((DinoBattleParams *) mUnk74)->unk164 = battle.Get()->unk58;
+    }
+    MTask *exit = MTaskExitTransfer::Create(this);
+    MTask *timer = new MTimer(1);
+    MTaskSet &serial = mSerial;
+    serial.AddTail(timer);
+    serial.AddTail(exit);
 }
 
 BattleSelect::~BattleSelect() {
@@ -290,7 +584,11 @@ extern "C" const u32 data_0208a420;     // the level select's title
 static MIndicator *CreateLevelIndicator(MSmartOam *oam, MFont *font, MPoint size, MPoint pos);
 extern "C" const u32 data_0208ade0;     // the level select's cursor
 
-// NONMATCHING: the game keeps the two loops' &mParallel below the oam on the stack.
+// (A non-member inline called in each loop's body: the loops' hoisted &mParallel take the game's spill slots.)
+static inline MParallelTaskSet *DinoLevelParallel(PlayerLevelSelect *select) {
+    return &select->mParallel;
+}
+
 void PlayerLevelSelect::Start() {
     mCounts[0] = mLevel->sides[1].unk68;
     mCounts[1] = mLevel->sides[1].unk6C;
@@ -304,10 +602,7 @@ void PlayerLevelSelect::Start() {
     title->SetPriority(0);
     title->Show();
     mParallel.AddTail(title);
-    int i = 0;
-    if (i <= mUnk7C) {
-    MParallelTaskSet *parallel = &mParallel;
-    for (; i <= mUnk7C; i++) {
+    for (int i = 0; i <= mUnk7C; i++) {
         char text[64];
         OS_SPrintf(text, "%s %d", gDinoResource->GetText(data_0208a418), mValues[i]);
         mTexts[i] = new MIndicator(new MSmartObjCanvas(oam, MPoint(192, 16), gDinoResource->GetUnkTable(), TRUE), font, 0);
@@ -315,15 +610,15 @@ void PlayerLevelSelect::Start() {
         mTexts[i]->SetPosition(data_ov000_02195fa8[i]);
         mTexts[i]->SetPriority(0);
         mTexts[i]->Show();
+        MParallelTaskSet *parallel = DinoLevelParallel(this);
         parallel->AddTail(mTexts[i]);
     }
-    }
-    MParallelTaskSet *rows = &mParallel;
     for (int i = 2; i <= 3; i++) {
         MIndicator *text = CreateLevelIndicator(oam, font, MPoint(96, 16), data_ov000_02195fa8[i]);
         char line[64];
         OS_SPrintf(line, data_ov000_02195e50.valueFormat, gDinoResource->GetText(data_0208a41c), i - 1, mValues[i]);
         text->SetText(std::string(line));
+        MParallelTaskSet *rows = DinoLevelParallel(this);
         rows->AddTail(text);
         mTexts[i] = text;
     }
@@ -474,59 +769,59 @@ void UseCreatureSelect::CreateTexts(MSmartOam *oam, MFont *font) {
 extern "C" const u32 data_0208a330, data_0208a334, data_0208a348;
 extern "C" const char data_ov000_02196238[], data_ov000_02196240[];
 
-// The creature's i-th attack.
-static inline u32 DinoCreatureAttack(const DinoCreatureDef *def, int i) {
+// The creature's i-th attack. (A u32 index keeps the game's i * 4 in the loop instead of a second induction variable.)
+static inline u32 DinoCreatureAttack(const DinoCreatureDef *def, u32 i) {
     return ((const u32 *)((const u8 *)def + def->attackIds))[i];
 }
 
 // Shows the creature's name and level, and each of its attacks (the special one last).
-// NONMATCHING: 94%, our loop keeps the attack index as a second induction variable (one more spill).
 void UseCreatureSelect::ShowCreature(u32 creature) {
     for (int i = 0; i < 5; i++) {
         mNames[i]->Hide();
         mValues[i]->Hide();
     }
-    if (creature != 0) {
-        const DinoCreatureDef *def = gDinoResource->GetCreatureDef(creature);
-        char text[64];
-        OS_SPrintf(text, data_ov000_02196238, gDinoResource->GetText(data_0208a348 + def->GetUnk0D() - 1),
-                   def->unk61);
-        mTitle->SetText(std::string(text));
-        int count = def->attackCount;
-        int color = 10;
-        for (int i = 0; i <= count; i++) {
-            u32 attack;
-            if (i < count) {
-                attack = DinoCreatureAttack(def, i);
-            } else {
-                color = 3;
-                attack = def->specialAttack;
-            }
-            if (attack == 0) {
-                continue;
-            }
-            const DinoAttackDef *attackDef = gDinoResource->GetAttackDef(attack);
-            const u8 *kind = DinoOffsetPtr<u8>(attackDef, attackDef->unk10);
-            const u8 *range = DinoOffsetPtr<u8>(attackDef, attackDef->unk14);
-            u32 k = *kind;
-            if (i < count) {
-                switch (k) {
-                case 8:
-                case 9:
-                case 10:
-                case 11:
-                    color = 2;
-                    break;
-                }
-            }
-            mNames[i]->GetFont()->SetColors(color, 0, 1);
-            mNames[i]->SetText(std::string(gDinoResource->GetAttackName(attack)));
-            OS_SPrintf(text, data_ov000_02196240, gDinoResource->GetText(data_0208a334 + k - 1),
-                       gDinoResource->GetText(data_0208a330 + *range - 1));
-            mValues[i]->SetText(std::string(text));
-            mNames[i]->Show();
-            mValues[i]->Show();
+    if (creature == 0) {
+        return;
+    }
+    const DinoCreatureDef *def = gDinoResource->GetCreatureDef(creature);
+    char text[64];
+    OS_SPrintf(text, data_ov000_02196238, gDinoResource->GetText(data_0208a348 + def->GetUnk0D() - 1),
+               def->unk61);
+    mTitle->SetText(std::string(text));
+    int count = def->attackCount;
+    int color = 10;
+    for (int i = 0; i <= count; i++) {
+        u32 attack;
+        if (i < count) {
+            attack = DinoCreatureAttack(def, i);
+        } else {
+            color = 3;
+            attack = def->specialAttack;
         }
+        if (attack == 0) {
+            continue;
+        }
+        const DinoAttackDef *attackDef = gDinoResource->GetAttackDef(attack);
+        const u8 *kind = DinoOffsetPtr<u8>(attackDef, attackDef->unk10);
+        const u8 *range = DinoOffsetPtr<u8>(attackDef, attackDef->unk14);
+        u32 k = *kind;
+        if (i < count) {
+            switch (k) {
+            case 8:
+            case 9:
+            case 10:
+            case 11:
+                color = 2;
+                break;
+            }
+        }
+        mNames[i]->GetFont()->SetColors(0, color, 1);
+        mNames[i]->SetText(std::string(gDinoResource->GetAttackName(attack)));
+        OS_SPrintf(text, data_ov000_02196240, gDinoResource->GetText(k + data_0208a334 - 1),
+                   gDinoResource->GetText(data_0208a330 + *range - 1));
+        mValues[i]->SetText(std::string(text));
+        mNames[i]->Show();
+        mValues[i]->Show();
     }
 }
 
@@ -568,21 +863,26 @@ static inline u32 DinoBattleSelectCreatureLevel(const DinoBattleSelectCreature *
     return (DinoBattleSelectCreatureTotal(creature) - 50) / kCreatureLevelLimits[0] + 1;
 }
 
-// The row's position.
-static inline MPoint DinoRowPos(u32 both, int row) {
-    const MPoint &base = data_ov000_02195f88[both];
+// The row's position (the rows' and the cursor's): the base plus the step scaled, the scaled step made first.
+static inline MPoint DinoCursorRowPosFromBase(u32 both, int row) {
     const MPoint &step = data_ov000_02195f98[both];
-    return MPoint(base.x + step.x * row, base.y + step.y * row);
+    MPoint offset(step.x * row, step.y * row);
+    const MPoint &base = data_ov000_02195f88[both];
+    return base + offset;
 }
 
-// NONMATCHING: the game loads the row tables' entries in another order (step before base) and some stack slots differ.
+static inline MParallelTaskSet *DinoUseParallel(UseCreatureSelect *select) {
+    return &select->mParallel;
+}
+
 void UseCreatureSelect::Start() {
     mInputHub = new MSingleInputHub(1);
     mInputHub->GetInput(0)->SetRepeat(0xF0, 20, 3);
     mParallel.AddTail(mInputHub);
+    MFontSet *font;
     MSmartOam *top = new MSmartOam(gLcd->mMain, 100, 0, TRUE);
     MSmartOam *oam = new MSmartOam(gLcd->mSub, 100, 0, TRUE);
-    MFontSet *font = gDinoResource->CreateFont12(0, 10, 1);
+    font = gDinoResource->CreateFont12(0, 10, 1);
     CreateTexts(top, font);
     mParallel.AddTail(top);
     mCount = mUnk7C ? 6 : 3;
@@ -604,10 +904,7 @@ void UseCreatureSelect::Start() {
                          : DinoBattleSelectCreatureLevel(DinoBattleSelectCreatureAt(mParams, side, slot));
         mUnkA4[i] = ((DinoBattleParams *)mParams)->sides[side].unk5C[slot];
     }
-    int i = 0;
-    if (i < mCount) {
-    MParallelTaskSet *parallel = &mParallel;
-    for (; i < mCount; i++) {
+    for (int i = 0; i < mCount; i++) {
         char text[64];
         if (mUnk80 & (1 << (i / 3))) {
             OS_SPrintf(text, data_ov000_02195e50.rowFormat, mLevels[i], mIds[i], gDinoResource->GetCreatureName(mIds[i]),
@@ -618,15 +915,15 @@ void UseCreatureSelect::Start() {
         }
         mRows[i] = new MIndicator(new MSmartObjCanvas(oam, MPoint(192, 16), gDinoResource->GetUnkTable(), TRUE), font, 0);
         mRows[i]->SetText(std::string(text));
-        mRows[i]->SetPosition(DinoRowPos(mUnk7C, i));
+        mRows[i]->SetPosition(DinoCursorRowPosFromBase(mUnk7C, i));
         mRows[i]->SetPriority(0);
         mRows[i]->Show();
+        MParallelTaskSet *parallel = DinoUseParallel(this);
         parallel->AddTail(mRows[i]);
-    }
     }
     mCursor = new MIndicator(new MSmartObjCanvas(oam, MPoint(128, 16), gDinoResource->GetUnkTable(), TRUE), font, 0);
     mCursor->SetText(std::string(gDinoResource->GetText(data_0208ade0)));
-    mCursor->SetPosition(DinoRowPos(mUnk7C, mUnk88) + data_ov000_02195e50.cursorOffset);
+    mCursor->SetPosition(DinoCursorRowPosFromBase(mUnk7C, mUnk88) + data_ov000_02195e50.cursorOffset);
     mCursor->SetPriority(0);
     mCursor->Show();
     mParallel.AddTail(mCursor, oam);
@@ -636,15 +933,14 @@ void UseCreatureSelect::Start() {
 
 extern "C" u32 data_ov000_02197908[];   // (+4: the guard of Select's static)
 
-// NONMATCHING: the game keeps `this` on the stack (sp+0x14) and the start key's loop recomputes each creature's
-// address; ours is 0x4C bytes shorter. The logic follows the game case by case.
 void UseCreatureSelect::Select() {
     if (!(data_ov000_02197908[1] & 1)) {
         data_ov000_02195e50.creatureCount = gDinoResource->GetCreatureCount();
         data_ov000_02197908[1] |= 1;
     }
+    u32 pressed = mInputHub->GetInput(0)->GetPressed() & 0x3FFF;
     BOOL changed = FALSE;
-    switch (mInputHub->GetInput(0)->GetPressed() & 0x3FFF) {
+    switch (pressed) {
     case 0x2000:    // a fixed pair of creatures
         mIds[0] = 0x46;
         mIds[1] = changed;
@@ -716,44 +1012,44 @@ void UseCreatureSelect::Select() {
         return;
     case 0x8:
         for (int i = 0; i < mCount; i++) {
-            int slot = i % 3;
             int side = i / 3;
+            const int slot = i % 3;
             DinoBattleSelectCreature *creature = (DinoBattleSelectCreature *)DinoBattleSelectCreatureAt(mParams, side, slot);
             creature->id = mIds[i];
             int level = mLevels[i];
+            DinoCreatureState *state = (DinoCreatureState *)&((DinoBattleParams *)mParams)->sides[side].mCreatures[slot];
             if (level > 12) {
                 level = 12;
             }
-            DinoCreaturePart *parts = (DinoCreaturePart *)&((DinoBattleParams *)mParams)->sides[side].mCreatures[slot].unk04[0];
             for (u32 j = 0; j < 4; j++) {
-                parts[j].level = 0;
-                parts[j].unk12 = 0;
+                state->parts[j].level = 0;
+                state->parts[j].unk12 = 0;
             }
             switch (level) {
             case 12:
-                parts[3].level += kCreatureLevelLimits[0];
+                state->parts[3].level += kCreatureLevelLimits[0];
             case 11:
-                parts[3].level += kCreatureLevelLimits[0];
+                state->parts[3].level += kCreatureLevelLimits[0];
             case 10:
-                parts[3].level += kCreatureLevelLimits[0];
+                state->parts[3].level += kCreatureLevelLimits[0];
             case 9:
-                parts[2].level += kCreatureLevelLimits[0];
+                state->parts[2].level += kCreatureLevelLimits[0];
             case 8:
-                parts[2].level += kCreatureLevelLimits[0];
+                state->parts[2].level += kCreatureLevelLimits[0];
             case 7:
-                parts[2].level += kCreatureLevelLimits[0];
+                state->parts[2].level += kCreatureLevelLimits[0];
             case 6:
-                parts[1].level += kCreatureLevelLimits[0];
+                state->parts[1].level += kCreatureLevelLimits[0];
             case 5:
-                parts[1].level += kCreatureLevelLimits[0];
+                state->parts[1].level += kCreatureLevelLimits[0];
             case 4:
-                parts[1].level += kCreatureLevelLimits[0];
+                state->parts[1].level += kCreatureLevelLimits[0];
             case 3:
-                parts[0].level += kCreatureLevelLimits[0];
+                state->parts[0].level += kCreatureLevelLimits[0];
             case 2:
-                parts[0].level += kCreatureLevelLimits[0];
+                state->parts[0].level += kCreatureLevelLimits[0];
             case 1:
-                parts[0].level += 50;
+                state->parts[0].level += 50;
             }
             ((DinoBattleParams *)mParams)->sides[side].unk5C[slot] = mUnkA4[i];
         }
@@ -762,17 +1058,16 @@ void UseCreatureSelect::Select() {
     }
     if (changed) {
         char text[64];
-        int i = mUnk88;
-        if (mUnk80 & (1 << (i / 3))) {
-            OS_SPrintf(text, data_ov000_02195e50.rowFormat, mLevels[i], mIds[i], gDinoResource->GetCreatureName(mIds[i]),
-                       mUnkA4[i]);
+        if (mUnk80 & (1 << (mUnk88 / 3))) {
+            OS_SPrintf(text, data_ov000_02195e50.rowFormat, mLevels[mUnk88], mIds[mUnk88], gDinoResource->GetCreatureName(mIds[mUnk88]),
+                       mUnkA4[mUnk88]);
         } else {
-            OS_SPrintf(text, data_ov000_02195e50.rowFormatShort, mLevels[i], mIds[i],
-                       gDinoResource->GetCreatureName(mIds[i]));
+            OS_SPrintf(text, data_ov000_02195e50.rowFormatShort, mLevels[mUnk88], mIds[mUnk88],
+                       gDinoResource->GetCreatureName(mIds[mUnk88]));
         }
         mRows[mUnk88]->SetText(std::string(text));
     }
-    mCursor->SetPosition(DinoRowPos(mUnk7C, mUnk88) + data_ov000_02195e50.cursorOffset);
+    mCursor->SetPosition(DinoCursorRowPosFromBase(mUnk7C, mUnk88) + data_ov000_02195e50.cursorOffset);
 }
 
 // The same, for the level select.
@@ -790,34 +1085,34 @@ extern "C" MIndicator *DinoBattleSelectLevelIndicatorAnchor(MSmartOam *oam, MFon
 }
 
 // The file's static initialization (see dino_static_init.h).
-extern "C" u32 data_ov000_02195f50[];
 extern "C" u32 data_ov000_02195f90[];
 extern "C" u32 data_ov000_02195fa0[];
 extern "C" u32 data_ov000_02195fb0[];
 extern "C" u32 data_ov000_02195fb8[];
 extern "C" u32 data_ov000_02195fc0[];
-// NONMATCHING: register choice of the anchors (the game keeps the first anchor in r2).
 static struct BattleSelectStaticInit {
     BattleSelectStaticInit() {
+        volatile s32 *p;
         DINO_POOL_WORD(data_ov000_02195e50, 0x70) = 128;
         DINO_POOL_WORD(data_ov000_02195e50, 0x74) = 176;
         DINO_POOL_WORD(data_ov000_02195e50, 0x60) = 8;
         DINO_POOL_WORD(data_ov000_02195e50, 0x64) = 150;
         DINO_POOL_WORD(data_ov000_02195e50, 0x30) = 64;
         DINO_POOL_WORD(data_ov000_02195e50, 0x34) = 112;
-        volatile s32 *p = (volatile s32 *)&data_ov000_02195f50;
-        p[0x38 / 4] = 32;
-        p[0x3c / 4] = 48;
-        DINO_POOL_WORD(data_ov000_02195f90, 0x0) = 32;
-        DINO_POOL_WORD(data_ov000_02195f90, 0x4) = 48;
-        DINO_POOL_WORD(data_ov000_02195f50, 0x48) = 0;
-        DINO_POOL_WORD(data_ov000_02195f50, 0x4c) = 32;
-        DINO_POOL_WORD(data_ov000_02195fa0, 0x0) = 0;
-        DINO_POOL_WORD(data_ov000_02195fa0, 0x4) = 20;
+        DINO_POOL_WORD(data_ov000_02195e50, 0x138) = 32;
+        DINO_POOL_WORD(data_ov000_02195e50, 0x13c) = 48;
+        p = (volatile s32 *)&data_ov000_02195f90;
+        p[0x0 / 4] = 32;
+        p[0x4 / 4] = 48;
+        DINO_POOL_WORD(data_ov000_02195e50, 0x148) = 0;
+        DINO_POOL_WORD(data_ov000_02195e50, 0x14c) = 32;
+        p = (volatile s32 *)&data_ov000_02195fa0;
+        p[0x0 / 4] = 0;
+        p[0x4 / 4] = 20;
         DINO_POOL_WORD(data_ov000_02195e50, 0x58) = -16;
         DINO_POOL_WORD(data_ov000_02195e50, 0x5c) = 0;
-        DINO_POOL_WORD(data_ov000_02195f50, 0x58) = 32;
-        DINO_POOL_WORD(data_ov000_02195f50, 0x5c) = 32;
+        DINO_POOL_WORD(data_ov000_02195e50, 0x158) = 32;
+        DINO_POOL_WORD(data_ov000_02195e50, 0x15c) = 32;
         p = (volatile s32 *)&data_ov000_02195fb0;
         p[0x0 / 4] = 32;
         p[0x4 / 4] = 56;

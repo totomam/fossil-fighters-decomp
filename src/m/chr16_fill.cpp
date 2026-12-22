@@ -6,7 +6,7 @@
 
 void MChr256Transfer::Transfer() {
     if (mPalette != 0) {
-        MAddPaletteOffset((const u16 *)mSrc, (u16 *)mDest, mSize, mPalette);
+        MAddPaletteOffset(mSrc, mDest, mSize, mPalette);
     } else {
         MCopy(mSrc, mDest, mSize);
     }
@@ -16,7 +16,8 @@ MChr16Fill::~MChr16Fill() {
 }
 
 // Fills the rect (clipped to the tiles) with the color, a row of 4-bit pixels at a time.
-// NONMATCHING: register allocation (the game spills tilesX, tx and w and keeps rightMask and first in registers).
+// NONMATCHING: register allocation from the tile-address setup on (the game keeps x in r4, rightMask in r5 and
+// nextRow in lr, and gives the spilled tilesX and w the lowest slots after x >> 3; ours gives them to the hoisted masks).
 void MChr16Fill::Transfer() {
     if (mPattern == (u32) -1 || mSize.x <= 0 || mSize.y <= 0) {
         return;
@@ -35,45 +36,47 @@ void MChr16Fill::Transfer() {
     }
     int rows = mSize.y;
     int tilesX = mTiles.x;
+    u32 rightMask;
+    u32 leftMask;
+    u32 first;
     int x = mOrigin.x;
     int y = mOrigin.y;
-    int tx = x >> 3;
-    u32 *p = (u32 *) (mBase + (tx + (y >> 3) * tilesX) * 32 + (y & 7) * 4);
+    u32 *p = (u32 *) (mBase + ((x >> 3) + tilesX * (y >> 3)) * 32 + (y & 7) * 4);
     int left = x & 7;
-    u32 leftMask = ~((1 << (left * 4)) - 1);
+    leftMask = ~((1 << (left * 4)) - 1);
     int w = mSize.x;
     int end = left + w;
     int right = end & 7;
-    u32 rightMask = (1 << (right * 4)) - 1;
+    rightMask = (1 << (right * 4)) - 1;
     if (right == 0) {
         rightMask = -1;
     }
     int cols = (end + 7) >> 3;
     int nextRow = -cols * 8 + 1;
     int nextTileRow = nextRow + (tilesX - 1) * 8;
-    u32 first;
     if (x < 0) {
-        first = -tx;
+        first = -(x >> 3);
     } else {
         first = 0;
     }
     u32 last;
-    int overX = x + w - tilesX * 8;
+    int overX = w + x - tilesX * 8;
     if (overX > 0) {
         last = cols - ((overX + 7) >> 3);
     } else {
         last = cols;
     }
     if (rows != 0) {
+        u32 lastCol = cols - 1;
+        u32 mask = rightMask & leftMask;
         do {
             for (u32 c = 0; c < (u32) cols; c++) {
                 if (c >= first && c < last) {
-                    if (c == 0 && c == cols - 1) {
-                        u32 mask = leftMask & rightMask;
+                    if (c == 0 && c == lastCol) {
                         *p = (*p & ~mask) | (fill & mask);
                     } else if (c == 0) {
                         *p = (*p & ~leftMask) | (leftMask & fill);
-                    } else if (c == cols - 1) {
+                    } else if (c == lastCol) {
                         *p = (*p & ~rightMask) | (fill & rightMask);
                     } else {
                         *p = fill;

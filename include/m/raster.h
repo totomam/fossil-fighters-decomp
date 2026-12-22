@@ -7,6 +7,7 @@
 #include "m/task.h"
 #include <algorithm>
 #include "m/geometry.h"
+#include "m/display.h"
 
 class MDisplay;
 class MWin;
@@ -59,7 +60,7 @@ public:
 // A horizontal span of a line covered by a window, in the order of the window registers' bytes. All zero is none.
 union MRasterSpan {
     bool IsEmpty() const { return bits == 0; }
-    void Set(int left_, int right_) {
+    void Set(int left_, const int &right_) {
         left = left_;
         right = right_;
     }
@@ -99,10 +100,14 @@ public:
     void Clear();
     void AddRect(MRect rect);
     void SubtractRect(MRect rect);
-    // Clears the window to a disc.
+    // Adds a disc to the window.
     void SetCircle(MPoint center, int radius);
     void SubtractSpan(int left, int right, int line);
+    // Takes a disc out of the window.
+    void SubtractCircle(MPoint center, int radius);
     template <class Op> inline void ForEachLine(MRect rect, Op op);
+    template <class Op> inline void ForEachLineGuarded(MRect rect, Op op);
+    template <class Op> inline void ForEachCircleLine(Op op, MPoint center, int radius);
 
     MWin *mWin;             // 0x3C
     MRasterSpan *mSpans;    // 0x40: two per line

@@ -1,6 +1,11 @@
 // DinoCleaningSample, DinoCleaningSampleMenuDecItem, DinoCleaningSampleMenuIncItem, DinoCleaningSampleKasekiTypeItem, DinoCleaningSampleChipsTypeItem, DinoCleaningSampleMenuStartItem, DinoCleaningSampleMenuRandomItem.
 // Only the destructors are decompiled so far.
 
+#pragma ipa file
+// The menu links' tree destructor is called out of line (the game has it in the menu unit).
+#define MSL_TREE_DTOR_ELSEWHERE
+// So is the rock item's MResource<DinoKasekiDefs> constructor.
+#define M_RESOURCE_CTOR_ELSEWHERE
 // Derived destructors have their bases' destructor bodies inlined; auto-inlining the ones defined above does that.
 #pragma auto_inline on
 
@@ -26,6 +31,11 @@
 #include "game/dino_weighted_random.h"
 #include "m/seed_generator.h"
 #include "m/menu.h"
+#include "m/input.h"
+#include "m/smart_oam.h"
+#include "m/oam_canvas.h"
+#include "game/dino_common_cursor.h"
+#include "game/dino_common_label.h"
 
 DinoCleaningSample::~DinoCleaningSample() {
 }
@@ -166,6 +176,11 @@ static inline u32 DinoExcavateTableEntry(MResource<DinoExcavateDefs> &defs, u32 
     return ((const u32 *)(data + *(const u32 *)(data + offset + 4)))[i];
 }
 
+// Lists a rock id (pushed through a reference, which gives the game's order for push_back's byte temps under ipa).
+static inline void DinoCleaningSamplePushId(std::vector<void *> &v, const u32 &id) {
+    v.push_back((void *const &)id);
+}
+
 // Picks a fossil (and how it is cleaned) at random.
 void DinoCleaningSampleMenuRandomItem::OnDecide() {
     MResource<DinoKasekiDefs> kaseki = gDinoResource->LoadKasekiDefs();
@@ -174,7 +189,7 @@ void DinoCleaningSampleMenuRandomItem::OnDecide() {
     std::vector<void *> ids;   // (u32 ids)
     for (u32 id = 0; id < kaseki.Get()->count; id++) {
         if (*(const u8 *)kaseki.Get()->GetDef(id) != 0 && id >= 1 && id <= 400) {
-            ids.push_back(*(void **)&id);
+            DinoCleaningSamplePushId(ids, id);
         }
     }
     if ((int)random->Next(100) <= (int)DinoExcavateWord(excavate, 0x20)) {
@@ -263,7 +278,8 @@ M_EXTERN_OVERLAY(ov002);
 
 // The TU's pooled pointer-to-member constants (see menu.cpp).
 extern "C" struct {
-    u8 unk00[0x8];
+    u8 unk00[0x4];
+    const char *mKasekiDefsPath_04;     // 0x04
     void (DinoCleaningSample::*Unk_08)();
     u8 unk10[0x28 - 0x10];
     void (DinoCleaningSample::*Start_28)();
@@ -271,6 +287,134 @@ extern "C" struct {
     void (DinoCleaningSample::*StateCleaning_40)();
 } data_020bcc24;
 extern "C" u8 data_0214d158[];
+
+// The menu's labels' text ids.
+extern "C" const u32 data_0208a400;    // "<"
+extern "C" const u32 data_0208a404;    // ">"
+extern "C" const u32 data_0208a3f8;    // random
+extern "C" const u32 data_0208a3fc;    // start
+
+inline DinoCleaningSampleMenuDecItem::DinoCleaningSampleMenuDecItem(int *value, int min, int max, MSmartOam *oam,
+                                                                    MFont *font, MPoint pos) {
+    mValue = value;
+    mMin = min;
+    mMax = max;
+    SetNoFocus(TRUE);
+    mView = new DinoCommonLabel(oam, font, gDinoResource->GetUnkTable(), data_0208a400, MPoint(0, 0));
+    mView->SetPosition(pos - mView->GetSize() / 2);
+    mView->Show();
+    mParallel.AddTail(mView);
+}
+
+inline DinoCleaningSampleMenuIncItem::DinoCleaningSampleMenuIncItem(int *value, int min, int max, MSmartOam *oam,
+                                                                    MFont *font, MPoint pos) {
+    mValue = value;
+    mMin = min;
+    mMax = max;
+    SetNoFocus(TRUE);
+    mView = new DinoCommonLabel(oam, font, gDinoResource->GetUnkTable(), data_0208a404, MPoint(0, 0));
+    mView->SetPosition(pos - mView->GetSize() / 2);
+    mView->Show();
+    mParallel.AddTail(mView);
+}
+
+// A view's position centred on (x, y), given half its size.
+static inline MPoint DinoCleaningSampleCenter(int x, int y, const MPoint &half) {
+    return MPoint(x - half.x, y - half.y);
+}
+
+inline DinoCleaningSampleMenuKasekiRockIdItem::DinoCleaningSampleMenuKasekiRockIdItem(MMenu *menu, MSmartOam *oam,
+                                                                                      MFont *font, u32 *value,
+                                                                                      MPoint pos)
+    : mValue(value), mDefs(std::string(data_020bcc24.mKasekiDefsPath_04)) {
+    mView = new MIndicator(new MSmartObjCanvas(oam, MPoint(0x50, 0x10), gDinoResource->GetUnkTable(), TRUE), font, 0);
+    mView->SetPosition(DinoCleaningSampleCenter(pos.x, pos.y, mView->GetSize() / 2));
+    mView->Show();
+    mParallel.AddTail(mView);
+    mBuffer = new u32[mDefs.Get()->count];
+    mCount = 0;
+    mIndex = 0;
+    for (u32 i = 0; i < mDefs.Get()->count; i++) {
+        if (*(const u8 *)mDefs.Get()->GetDef(i) != 0) {
+            if (*mValue == i) {
+                mIndex = mCount;
+            }
+            mBuffer[mCount++] = i;
+        }
+    }
+    mKeyItemA = new DinoCleaningSampleMenuDecItem((int *)&mIndex, 0, mCount - 1, oam, font, MPoint(pos.x - 0x40, pos.y));
+    menu->AddItem(mKeyItemA);
+    mKeyItemB = new DinoCleaningSampleMenuIncItem((int *)&mIndex, 0, mCount - 1, oam, font, MPoint(pos.x + 0x40, pos.y));
+    menu->AddItem(mKeyItemB);
+}
+
+inline DinoCleaningSampleKasekiTypeItem::DinoCleaningSampleKasekiTypeItem(MMenu *menu, MSmartOam *oam, MFont *font,
+                                                                          u32 *type, MPoint pos) {
+    mType = type;
+    mView = new MIndicator(new MSmartObjCanvas(oam, MPoint(0x50, 0x10), gDinoResource->GetUnkTable(), TRUE), font, 0);
+    mView->SetPosition(DinoCleaningSampleCenter(pos.x, pos.y, mView->GetSize() / 2));
+    mView->Show();
+    mParallel.AddTail(mView);
+    mKeyItemA = new DinoCleaningSampleMenuDecItem((int *)mType, 0, 1, oam, font, MPoint(pos.x - 0x40, pos.y));
+    menu->AddItem(mKeyItemA);
+    mKeyItemB = new DinoCleaningSampleMenuIncItem((int *)mType, 0, 1, oam, font, MPoint(pos.x + 0x40, pos.y));
+    menu->AddItem(mKeyItemB);
+}
+
+inline DinoCleaningSampleChipsTypeItem::DinoCleaningSampleChipsTypeItem(MMenu *menu, MSmartOam *oam, MFont *font,
+                                                                        u32 *type, MPoint pos) {
+    mType = type;
+    mView = new MIndicator(new MSmartObjCanvas(oam, MPoint(0x50, 0x10), gDinoResource->GetUnkTable(), TRUE), font, 0);
+    mView->SetPosition(DinoCleaningSampleCenter(pos.x, pos.y, mView->GetSize() / 2));
+    mView->Show();
+    mParallel.AddTail(mView);
+    mKeyItemA = new DinoCleaningSampleMenuDecItem((int *)mType, 0, 6, oam, font, MPoint(pos.x - 0x40, pos.y));
+    menu->AddItem(mKeyItemA);
+    mKeyItemB = new DinoCleaningSampleMenuIncItem((int *)mType, 0, 6, oam, font, MPoint(pos.x + 0x40, pos.y));
+    menu->AddItem(mKeyItemB);
+}
+
+inline DinoCleaningSampleMenuRandomItem::DinoCleaningSampleMenuRandomItem(MSmartOam *oam, MFont *font, u32 *kaseki,
+                                                                          u32 *unk90, u32 *unk94, MPoint pos) {
+    mKaseki = kaseki;
+    mUnk90 = unk90;
+    mUnk94 = unk94;
+    SetKeys(0x100);
+    mView = new DinoCommonLabel(oam, font, gDinoResource->GetUnkTable(), data_0208a3f8, MPoint(0, 0));
+    mView->SetPosition(pos - mView->GetSize() / 2);
+    mView->Show();
+    mParallel.AddTail(mView);
+}
+
+inline DinoCleaningSampleMenuStartItem::DinoCleaningSampleMenuStartItem(MSmartOam *oam, MFont *font, MPoint pos) {
+    SetKeys(8);
+    mView = new DinoCommonLabel(oam, font, gDinoResource->GetUnkTable(), data_0208a3fc, MPoint(0, 0));
+    mView->SetPosition(pos - mView->GetSize() / 2);
+    mView->Show();
+    mParallel.AddTail(mView);
+}
+
+// The debug cleaning menu: the rock (by id), its type and the chips' type, a random pick, and start.
+// The game inlines the items' constructors with their own inline calls (MPoint, the resource, the key items'
+// constructors), which takes this file's `#pragma ipa file`. The rock, rock type and chips items center their view
+// through DinoCleaningSampleCenter (pos read at the call: the rock item's pos.y stays in a register, and the size and
+// position temporaries take the game's slots); the random and start items through MPoint::operator-.
+void DinoCleaningSampleMenu::OnStart() {
+    mOam = new MSmartOam(0x50, 0, 1);
+    GetInput()->SetRepeat(0x1030, 0x14, 2);
+    mFont = gDinoResource->CreateFont16(0, 10, 0);
+    mFont->AddRef();
+    AddItem(new DinoCleaningSampleMenuKasekiRockIdItem(this, mOam, mFont, mRock, MPoint(0x80, 0x40)));
+    AddItem(new DinoCleaningSampleKasekiTypeItem(this, mOam, mFont, mUnkAC, MPoint(0x80, 0x58)));
+    AddItem(new DinoCleaningSampleChipsTypeItem(this, mOam, mFont, mUnkB0, MPoint(0x80, 0x70)));
+    AddItem(new DinoCleaningSampleMenuRandomItem(mOam, mFont, mRock, mUnkAC, mUnkB0, MPoint(0x80, 0x88)));
+    AddItem(new DinoCleaningSampleMenuStartItem(mOam, mFont, MPoint(0x80, 0xa0)));
+    mTasks = new MParallelTaskSet();
+    mCursor = new DinoCommonCursor(mOam);
+    GetParallel()->AddTail(mTasks, mCursor, mOam);
+    FocusNearestItem(MPoint(0, 0));
+}
+
 
 DinoCleaningSample::DinoCleaningSample() : MProcess(NULL) {
     mState = data_020bcc24.Start_28;
@@ -296,29 +440,23 @@ void DinoCleaningSample::StateMenu() {
 
 // The file's static initialization (see dino_static_init.h): the common layout header.
 // NONMATCHING: the game stores the screen rect's zero half before the screen size.
-// (The menu links' tree destructor is instantiated first, so that always_inline doesn't reach it.)
-typedef std::__red_black_tree<MMenuItem *, std::pair<MMenuItem *const, std::pair<int, MMenuItem *> >,
-                              std::__select_first<std::pair<MMenuItem *const, std::pair<int, MMenuItem *> > >,
-                              std::less<MMenuItem *>, std::allocator<std::pair<MMenuItem *const, std::pair<int, MMenuItem *> > > >
-    DinoCleaningSampleLinkTree;
-template DinoCleaningSampleLinkTree::~__red_black_tree();
-template void DinoCleaningSampleLinkTree::destroy(DinoCleaningSampleLinkTree::node_base *);
-// (So are the random item's vector members, which the game calls out of line.)
+// (The random item's vector members are instantiated first: the game calls them out of line.)
 #pragma auto_inline off
 template class std::__vec_deleter<void *, std::allocator<void *> &>;
 template class std::__vec_deleter<void *, std::allocator<void *> >;
 #pragma auto_inline reset
-#pragma always_inline on
 
+extern "C" u32 data_020bcd24[];
+// The stores are one argument expression of an empty constructor, so that they (and their dead stack temporaries) are
+// __sinit's own code like the game's file-scope initializers: from inside an inlined constructor, ipa lays the
+// temporaries out in the reverse order.
 static struct DinoCleaningSampleStaticInit {
-    DinoCleaningSampleStaticInit() {
-        DINO_POOL(MPoint, data_020bcc24, 0x10) = MPoint(256, 192);
-        DINO_POOL(MRect, data_020bcc24, 0x134) = DinoSizeRect(DINO_POOL(MPoint, data_020bcc24, 0x10));
-        DINO_POOL(MPoint, data_020bcc24, 0x20) = MPoint(2, 2);
-        DINO_POOL(MPoint, data_020bcc24, 0x18) = MPoint(36, 28);
-        DINO_POOL(MRect, data_020bcc24, 0x144) = DinoSizeRect(DINO_POOL(MPoint, data_020bcc24, 0x18));
-        DINO_POOL(MPoint, data_020bcc24, 0x124) = MPoint(0, 24);
-        DINO_POOL(MPoint, data_020bcc24, 0x12c) = MPoint(256, 192);
-        DINO_POOL(MRect, data_020bcc24, 0x114) = MRect(0, 0, 256, 24);
-    }
-} sDinoCleaningSampleStaticInit;
+    DinoCleaningSampleStaticInit(int) {}
+} sDinoCleaningSampleStaticInit((DINO_POOL(MPoint, data_020bcc24, 0x10) = MPoint(256, 192),
+    DINO_POOL(MRect, data_020bcd24, 0x34) = MRect(MPoint(0, 0), DINO_POOL(MPoint, data_020bcc24, 0x10)),
+    DINO_POOL(MPoint, data_020bcc24, 0x20) = MPoint(2, 2),
+    DINO_POOL(MPoint, data_020bcc24, 0x18) = MPoint(36, 28),
+    DINO_POOL(MRect, data_020bcd24, 0x44) = MRect(MPoint(0, 0), DINO_POOL(MPoint, data_020bcc24, 0x18)),
+    DINO_POOL(MPoint, data_020bcd24, 0x24) = MPoint(0, 24),
+    DINO_POOL(MPoint, data_020bcd24, 0x2c) = MPoint(256, 192),
+    DINO_POOL(MRect, data_020bcd24, 0x14) = MRect(0, 0, 256, 24), 0));

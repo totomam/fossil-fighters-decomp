@@ -15,6 +15,9 @@ struct MChrBlock : public MHeapBlock {
     u32 tile;           // 0x18: the first tile number, in units of the tile boundary
     int refCount;       // 0x1C
 
+    // The address of a tile of the block.
+    u32 GetTileAddr(u32 tile) const { return addr + tile * unitSize; }
+
     MTask *CreateLoadTask(const void *src, u32 start, u32 count, int palette);
     void Load(const void *src, u32 start, u32 count, int palette);
     void Load(MArchiveFile *file, u32 offset, u32 start, u32 unused, u32 count, int palette);
@@ -42,19 +45,25 @@ public:
     int mBoundary;      // 0x48: tiles per tile number step
 };
 
-// Adds a 16-color palette's offset to each nonzero pixel of 256-color tiles.
-inline void MAddPaletteOffset(const u16 *src, u16 *dest, u32 size, int palette) {
+// Adds a 16-color palette's offset (palette * 16) to each nonzero pixel of 256-color tiles.
+inline void MAddPaletteOffset(const void *src, void *dest, u32 size, int palette) {
+    u32 n;
+    u16 px;
+    u16 hi;
     u16 lo = palette << 4;
-    u16 hi = lo << 8;
-    for (u32 n = size >> 1; n != 0; n--) {
-        u16 px = *src++;
+    hi = lo << 8;
+    const u16 *s = (const u16 *)src;
+    u16 *d = (u16 *)dest;
+    for (n = size >> 1; n != 0; n--) {
+        px = *s++;
         if ((u8)px != 0) {
             px += lo;
         }
         if (px & 0xFF00) {
             px += hi;
         }
-        *dest++ = px;
+        *d = px;
+        d++;
     }
 }
 

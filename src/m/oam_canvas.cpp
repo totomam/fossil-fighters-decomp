@@ -27,16 +27,11 @@ MOamCanvas<TOam, TUnit>::~MOamCanvas() {
 
 template <class TOam, class TUnit>
 void MOamCanvas<TOam, TUnit>::DrawChar(MFont *font, MPoint pos, u32 code) {
-    MPoint size = font->GetGlyphSize(code);
-    MRect glyph(pos, pos + size);
+    MRect glyph(pos, pos + font->GetGlyphSize(code));
     for (u32 i = 0; i < mPieces.size(); i++) {
-        Piece &piece = mPieces[i];
-        MRect rect = piece.rect;
-        if (rect.right > glyph.left && glyph.right > rect.left && rect.bottom > glyph.top &&
-            glyph.bottom > rect.top) {
-            font->Draw(mChrBlock, piece.chrOffset,
-                       MPoint((piece.rect.right - piece.rect.left) / 8, (piece.rect.bottom - piece.rect.top) / 8),
-                       MPoint(pos.x - piece.rect.left, pos.y - piece.rect.top), code);
+        if (glyph.Intersects(mPieces[i].rect)) {
+            font->Draw(mChrBlock, mPieces[i].chrOffset, mPieces[i].rect.GetSize() / 8,
+                       pos - mPieces[i].rect.GetTopLeft(), code);
         }
     }
 }
@@ -60,9 +55,7 @@ template <class TOam, class TUnit>
 void MOamCanvas<TOam, TUnit>::SetPosition(MPoint pos) {
     mPos = pos;
     for (u32 i = 0; i < mPieces.size(); i++) {
-        MPoint p(pos.x + mPieces[i].rect.left, pos.y + mPieces[i].rect.top);
-        typename TUnit::Entry *entry = &mUnit->GetEntries()[i];
-        entry->SetCoord(p);
+        mUnit->GetEntries()[i].SetCoord(pos + mPieces[i].rect.GetTopLeft());
     }
 }
 
@@ -117,17 +110,11 @@ void MOamCanvas<TOam, TUnit>::ClearRect(MRect rect) {
 template <class TOam, class TUnit>
 void MOamCanvas<TOam, TUnit>::FillRect(MRect rect, int color) {
     for (u32 i = 0; i < mPieces.size(); i++) {
-        MRect r = mPieces[i].rect;
-        if (r.right > rect.left && rect.right > r.left && r.bottom > rect.top && rect.bottom > r.top) {
-            Piece &piece = mPieces[i];
-            MPoint tiles((piece.rect.right - piece.rect.left) / 8, (piece.rect.bottom - piece.rect.top) / 8);
-            MPoint origin(-piece.rect.left, -piece.rect.top);
-            MRect p = piece.rect;
-            MRect clip(rect.left > p.left ? rect.left : p.left, rect.top > p.top ? rect.top : p.top,
-                       rect.right < p.right ? rect.right : p.right, rect.bottom < p.bottom ? rect.bottom : p.bottom);
-            clip.Offset(origin);
-            gLooper->AddTransferTask(
-                new MChr16Fill(color, mChrBlock->addr + mChrBlock->unitSize * piece.chrOffset, tiles, clip));
+        if (rect.Intersects(mPieces[i].rect)) {
+            gLooper->AddTransferTask(new MChr16Fill(
+                color, mChrBlock->GetTileAddr(mPieces[i].chrOffset),
+                mPieces[i].rect.GetSize() / 8,
+                rect.Intersection(mPieces[i].rect).Moved(MPoint(0, 0) - mPieces[i].rect.GetTopLeft())));
         }
     }
 }
@@ -135,12 +122,13 @@ void MOamCanvas<TOam, TUnit>::FillRect(MRect rect, int color) {
 template <class TOam, class TUnit>
 int MOamCanvas<TOam, TUnit>::GetPixel(int x, int y) {
     for (u32 i = 0; i < mPieces.size(); i++) {
-        if (mPieces[i].rect.Contains(MPoint(x, y))) {
+        const MRect &r = ((const MOamCanvas *)this)->mPieces[i].rect;
+        if (r.left <= x && x < r.right && r.top <= y && y < r.bottom) {
             Piece &piece = mPieces[i];
-            int px = x - piece.rect.left;
             int py = y - piece.rect.top;
+            int px = x - piece.rect.left;
             u32 tile = piece.chrOffset + ((px >> 3) + (py >> 3) * ((piece.rect.right - piece.rect.left) >> 3));
-            u32 row = *(u32 *)(mChrBlock->addr + mChrBlock->unitSize * tile + (py & 7) * 4);
+            u32 row = ((u32 *)mChrBlock->GetTileAddr(tile))[py & 7];
             return (row >> ((px & 7) * 4)) & 0xF;
         }
     }
@@ -151,13 +139,12 @@ template <class TOam, class TUnit>
 void MOamCanvas<TOam, TUnit>::SetPixel(int x, int y, int color) {
     for (u32 i = 0; i < mPieces.size(); i++) {
         Piece &piece = mPieces[i];
-        int left = piece.rect.left;
-        int right = piece.rect.right;
-        if (left <= x && x < right && piece.rect.top <= y && y < piece.rect.bottom) {
-            int px = x - piece.rect.left;
-            int py = y - piece.rect.top;
-            u32 tile = piece.chrOffset + (px >> 3) + ((right - left) >> 3) * (py >> 3);
-            u32 *row = (u32 *)(mChrBlock->addr + mChrBlock->unitSize * tile + (py & 7) * 4);
+        if (piece.rect.left <= x && x < piece.rect.right && piece.rect.top <= y && y < piece.rect.bottom) {
+            MPoint tl = piece.rect.GetTopLeft();
+            int py = y - tl.y;
+            int px = x - tl.x;
+            u32 tile = piece.chrOffset + (px >> 3) + (py >> 3) * ((piece.rect.right - piece.rect.left) >> 3);
+            u32 *row = (u32 *)mChrBlock->GetTileAddr(tile) + (py & 7);
             int shift = (px & 7) * 4;
             *row = (*row & ~(0xF << shift)) | (color << shift);
         }
@@ -192,14 +179,12 @@ void MOamCanvas<TOam, TUnit>::Execute() {
 
 template <class TOam, class TUnit>
 void MOamCanvas<TOam, TUnit>::AddPiece(MRect rect, int shape) {
-    int h = rect.bottom - rect.top;
-    int w = rect.right - rect.left;
-    int sw = gObjSizes[0][shape].x;
-    int sh = gObjSizes[0][shape].y;
-    Piece piece;
-    piece.rect = MRect(MPoint(rect.left, rect.top), MPoint(rect.left + sw, rect.top + sh));
-    piece.shape = shape;
-    mPieces.push_back(piece);
+    int h = rect.GetHeight();
+    s32 w = rect.GetWidth();
+    MPoint size = gObjSizes[0][shape];
+    int sw = size.x;
+    int sh = size.y;
+    mPieces.push_back(Piece(MRect(rect.GetTopLeft(), rect.GetTopLeft() + size), shape));
     if (w <= sw && h > sh) {
         mRects.push_back(MRect(rect.left, rect.top + sh, rect.right, rect.bottom));
     } else if (w > sw && h <= sh) {
@@ -209,48 +194,58 @@ void MOamCanvas<TOam, TUnit>::AddPiece(MRect rect, int shape) {
         mRects.push_back(MRect(rect.left + sw, rect.top, rect.right, rect.top + sh));
     }
 }
-
 template <class TOam, class TUnit>
 void MOamCanvas<TOam, TUnit>::Layout(MRect rect) {
     mRects.push_back(rect);
     while (mRects.size() != 0) {
-        MRect r = mRects.back();
-        mRects.erase(std::vector<MRect>::iterator(&mRects.back()));
-        int h = r.bottom - r.top;
-        int w = r.right - r.left;
-        int best = -1;
-        int fitting = -1;
-        int bestArea = 0x80000000;
-        int fittingArea = 0x80000000;
-        if (MPoint(w, h) == MPoint(8, 8)) {
-            AddPiece(r, 0);
+        int fittingArea;
+        rect = *--mRects.end();
+        mRects.erase(mRects.end() - 1);
+        int w;
+        w = rect.right - rect.left;
+        int area;
+        int h = rect.bottom - rect.top;
+        fittingArea = 0x80000000;
+        int bestArea;
+        bestArea = 0x80000000;
+        BOOL is8 = FALSE;
+        int fitting;
+        fitting = -1;
+        int best;
+        best = -1;
+        MPoint sz(w, h);
+        if (MPoint(8, 8) == sz) {
+            is8 = TRUE;
+        }
+        if (is8) {
+            AddPiece(rect, 0);
         } else {
             int i;
             const MPoint *size = &gObjSizes[3][2];
             for (i = 14; i > 0; i--, size--) {
-                MPoint s = *size;
+                const MPoint s = *size;
                 if (s == MPoint(0, 0)) {
                     continue;
                 }
                 if (s.x == w && s.y == h) {
-                    AddPiece(r, i);
+                    AddPiece(rect, i);
                     goto next;
                 }
-                int area = s.x * s.y;
+                area = s.x * s.y;
                 if (s.x <= w && s.y <= h) {
                     if (area > fittingArea) {
                         fittingArea = area;
                         fitting = i;
                     }
-                } else if (area > bestArea && area < (h < s.y ? h : s.y) * (w < s.x ? w : s.x) * 2) {
+                } else if (area > bestArea && area < std::min(s.y, h) * std::min(s.x, w) * 2) {
                     bestArea = area;
                     best = i;
                 }
             }
             if (best == -1) {
-                AddPiece(r, fitting);
+                AddPiece(rect, fitting);
             } else {
-                AddPiece(r, best);
+                AddPiece(rect, best);
             }
         }
     next:;
@@ -259,17 +254,17 @@ void MOamCanvas<TOam, TUnit>::Layout(MRect rect) {
 
 template <class TOam, class TUnit>
 void MOamCanvas<TOam, TUnit>::Alloc(BOOL fromEnd) {
+    u32 i;
     u32 offset = 0;
     MChr *chr = mDisplay->mObj->mChr;
-    for (u32 i = 0; i < mPieces.size(); i++) {
+    for (i = 0; i < mPieces.size(); i++) {
         Piece &piece = mPieces[i];
-        u32 boundary = chr->mBoundary;
         u32 tiles = gObjTileSizes[0][piece.shape].x * gObjTileSizes[0][piece.shape].y;
         u32 size;
         if (chr->mMode == 0) {
-            size = (tiles + boundary - 1) / boundary * boundary;
+            size = (tiles + chr->mBoundary - 1) / chr->mBoundary * chr->mBoundary;
         } else {
-            size = (tiles * 2 + boundary - 1) / boundary * boundary / 2;
+            size = (tiles * 2 + chr->mBoundary - 1) / chr->mBoundary * chr->mBoundary / 2;
         }
         piece.chrSize = size;
         mPieces[i].chrOffset = offset;
@@ -277,18 +272,74 @@ void MOamCanvas<TOam, TUnit>::Alloc(BOOL fromEnd) {
     }
     mUnit = mOam->Alloc(mPieces.size(), fromEnd);
     mChrBlock = chr->Alloc(0, offset, fromEnd);
-    for (u32 i = 0; i < mPieces.size(); i++) {
+    for (i = 0; i < mPieces.size(); i++) {
         int shape = mPieces[i].shape;
-        typename TUnit::Entry *entry = &mUnit->GetEntries()[i];
-        entry->SetShape(shape);
-        entry->SetPalette(mPalBlock);
+        mUnit->GetEntries()[i].SetShape(shape);
+        mUnit->GetEntries()[i].SetPalette(mPalBlock);
         u32 tile = (mChrBlock->index + mPieces[i].chrOffset) / chr->mBoundary;
-        if (entry->colors256 == 1) {
+        if (mUnit->GetEntries()[i].colors256 == 1) {
             tile *= 2;
         }
-        entry->tile = tile;
+        mUnit->GetEntries()[i].tile = tile;
     }
 }
+
+// MSmartOamCell::SetShape, but with the height read first (as the game's smart Alloc has it; MMotion's SetCellChr
+// has the header's order).
+static inline void SetSmartShape(MSmartOamCell *c, int shape) {
+    c->MOamCell::SetShape(shape);
+    if (c->objMode != 3) {
+        int h = gObjSizes[0][shape].y;
+        c->width = gObjSizes[0][shape].x;
+        c->height = h;
+    } else {
+        int h = gObjSizes[0][shape].y * 2;
+        c->width = gObjSizes[0][shape].x * 2;
+        c->height = h;
+    }
+}
+
+// (Written out for the smart OAM: the game takes the entry before working out its tile there, but not in the
+// plain OAM's copy.)
+template <>
+void MOamCanvas<MSmartOam, MSmartOamUnit>::Alloc(BOOL fromEnd) {
+    u32 i;
+    u32 offset = 0;
+    MChr *chr = mDisplay->mObj->mChr;
+    for (i = 0; i < mPieces.size(); i++) {
+        Piece &piece = mPieces[i];
+        u32 tiles = gObjTileSizes[0][piece.shape].x * gObjTileSizes[0][piece.shape].y;
+        u32 size;
+        if (chr->mMode == 0) {
+            size = (tiles + chr->mBoundary - 1) / chr->mBoundary * chr->mBoundary;
+        } else {
+            size = (tiles * 2 + chr->mBoundary - 1) / chr->mBoundary * chr->mBoundary / 2;
+        }
+        piece.chrSize = size;
+        mPieces[i].chrOffset = offset;
+        offset += mPieces[i].chrSize;
+    }
+    mUnit = mOam->Alloc(mPieces.size(), fromEnd);
+    mChrBlock = chr->Alloc(0, offset, fromEnd);
+    for (i = 0; i < mPieces.size(); i++) {
+        int shape = mPieces[i].shape;
+        SetSmartShape(&mUnit->GetEntries()[i], shape);
+        mUnit->GetEntries()[i].SetPalette(mPalBlock);
+        MSmartOamCell &e = mUnit->GetEntries()[i];
+        u32 tile = (mChrBlock->index + mPieces[i].chrOffset) / chr->mBoundary;
+        if (e.colors256 == 1) {
+            tile *= 2;
+        }
+        e.tile = tile;
+    }
+}
+
+// GetPixel's left/px registers only come out with CSE off.
+#pragma push
+#pragma opt_common_subs off
+template int MOamCanvas<MOam, MOamUnit>::GetPixel(int x, int y);
+template int MOamCanvas<MSmartOam, MSmartOamUnit>::GetPixel(int x, int y);
+#pragma pop
 
 template class MOamCanvas<MOam, MOamUnit>;
 template class MOamCanvas<MSmartOam, MSmartOamUnit>;

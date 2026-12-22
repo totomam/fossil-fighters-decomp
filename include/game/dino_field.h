@@ -134,6 +134,8 @@ class DinoFieldChara : public MProcess, public MSerializer {
 public:
     DinoFieldChara(DinoField *field, M3DScene *scene);
     virtual ~DinoFieldChara();
+    // Not decompiled yet: runs the character's task.
+    virtual void Idle();
     virtual void Read(const void *buf);
 
     DinoFieldCharaModel *GetModel();
@@ -169,21 +171,23 @@ public:
     u8 GetUnk2C();
     MFx32Rect GetRect30();
     u8 GetUnk2D();
-    MRect GetRect40();
+    MFx32Rect GetRect40();
     MFx32 GetUnk50();
-    void SetUnk2D8(MPoint pos, u32 a, u32 b);
+    void SetUnk2D8(MFx32Point pos, u32 a, MFx32 b);
     void ClearUnk2E0();
     void StopWalking();
     void LeaveUnk258();
     void PlayReaction();
     BOOL IsUnk24Reacting();
     BOOL IsFocusNear();
-    void SetUnk2D8Pos(MPoint pos) { mUnk2D8 = pos; }
     BOOL IsUnk20Two();
     // Not decompiled yet: what a character with no task does (unless the field's unk258 is set).
     BOOL func_02162154();
     // The idle step of each task kind (DinoCharaTask::unk4).
     void IdleNoTask();
+    void IdleFollow();
+    void IdleWander();
+    void IdlePatrol();
     void MoveTo(MFx32Point coord, u32 frames, u32 ease, u8 silent);
     MTask *CreateWaitMoveTask();
     MTask *CreateWaitStopTask();
@@ -197,8 +201,7 @@ public:
     MResource<DinoCharaData> mData; // 0x8C: the character's data file
     DinoFieldCharaModel mModel; // 0x9C
     u32 mMotion;                // 0xB4: the motion playing
-    MFx32 mHomeX;               // 0xB8: where the character was placed
-    MFx32 mHomeY;               // 0xBC
+    MFx32Point mHome;           // 0xB8: where the character was placed (where it wanders to, while wandering)
     u32 mUnkC0;                 // 0xC0
     u32 mUnkC4;                 // 0xC4
     DinoCharaTask mTask;        // 0xC8: what the character does on its own
@@ -219,9 +222,9 @@ public:
     std::map<u32, M3DModelResource> mMotionModelsAlt;   // 0x164: (when the field's unk258 is set)
     M3DModelResource mModelResource;                    // 0x174
     char mMotionModelPath[256]; // 0x1D8
-    MPoint mUnk2D8;             // 0x2D8
+    MFx32Point mUnk2D8;         // 0x2D8
     u32 mUnk2E0;                // 0x2E0
-    u32 mUnk2E4;                // 0x2E4
+    MFx32 mUnk2E4;              // 0x2E4: the motion speed
     MResource<DinoHeadMaskDefs> mHeadMasks; // 0x2E8: loaded for the player's head mask
     MMotion *mManpu;            // 0x2F8: the emotion bubble shown over the character
     u32 mUnk2FC[2];             // 0x2FC
@@ -239,8 +242,10 @@ BOOL DinoFieldCharaGetScreenPos(MPoint *pos, DinoFieldChara *chara);
 
 struct MAfnBlock;
 
-// An 8-byte entry of the radar's list (only its size is known).
+// An 8-byte entry of the radar's list (only its size is known). (A user default constructor makes it non-trivial,
+// as the game's vector code for it shows.)
 struct DinoFieldRadarEntry {
+    DinoFieldRadarEntry() {}
     u32 unk0;
     u32 unk4;
 };
@@ -262,19 +267,32 @@ public:
     // Where the container gauge's top is: lower the fuller the containers are.
     MPoint GetContainerGaugePos();
 
-    u32 mUnk74[3];              // 0x74
-    MSmartOam *mOam;            // 0x80
-    u32 mUnk84;                 // 0x84
+    DinoField *mField;          // 0x74
+    MTextPicture *mBack;        // 0x78: the radar's face (by the radar's level)
+    MTextPicture *mBackFrame;   // 0x7C
+    MSmartOam *mOam;            // 0x80: the rock marks'
+    MParallelTaskSet *mRockTasks;   // 0x84
     MSmartOam *mOam88;          // 0x88
     MMotion *mMarker;           // 0x8C
-    MMotion *mMotion90;         // 0x90
-    MMotion *mMotion94;         // 0x94
-    u32 mUnk98[2];              // 0x98
+    MMotion *mMotion90;         // 0x90: distance
+    MMotion *mMotion94;         // 0x94: direction
+    class DinoSeMotion *mDigMark;   // 0x98
+    MMotion *mPlayerMark;       // 0x9C: turned with the affine
     MAfnBlock *mAffine;         // 0xA0
-    u8 unkA4[0x568 - 0xA4];
+    MParallelTaskSet *mUnkA4;   // 0xA4
+    MMotion *mContainerGauge;   // 0xA8
+    u32 unkAC;
+    MPoint mGaugePos;           // 0xB0
+    MMotion *mRocks[200];       // 0xB8: per backup rock entry, those on this map
+    u32 mUnk3D8[100];           // 0x3D8
     u32 mMode;                  // 0x568
     MFx32 mScale;               // 0x56C: map units to radar pixels
-    u8 unk570[0x584 - 0x570];
+    MFx32 mRangeSq;             // 0x570: the excavate defs' range (shortened by the radar's level), squared
+    MFx32 mUnk574;              // 0x574: squares of the excavate defs' distances
+    MFx32 mUnk578;              // 0x578
+    MFx32 mUnk57C;              // 0x57C
+    u16 mUnk580;                // 0x580
+    u16 mUnk582;                // 0x582
     u32 mSignalTime;            // 0x584
     u8 mSignalling;             // 0x588
     std::vector<DinoFieldRadarEntry> mEntries;  // 0x58C
@@ -291,14 +309,27 @@ struct DinoFieldMapInfo {
 
 // The map file's header.
 struct DinoFieldMapData {
-    u8 unk00[0x30];
+    u32 unk00;
+    u32 mModelName;     // 0x04: offset of the model's name
+    u32 mGridName;      // 0x08: offset of the walk grid's model name
+    u32 mRockSet;       // 0x0C: which kaseki rocks the map has (0: none)
+    u8 unk10[0x30 - 0x10];
     MFx32 mWalkSpeed;   // 0x30: the speed characters' walk motion plays at
-    u8 unk34[0x3C - 0x34];
+    u8 unk34[0x38 - 0x34];
+    u32 mHasGrid;       // 0x38: the map has an area grid
     u32 mAreas;         // 0x3C: offset of the areas (0x14 bytes each)
     u32 mCameraCount;   // 0x40: of the camera settings
     u32 mCameras;       // 0x44: offset of the camera settings (DinoFieldMapCamera)
     u32 mCircleCount;   // 0x48: of the circles
     u32 mCircles;       // 0x4C: offset of a table of the circles' offsets (DinoFieldMapCircle)
+    u8 unk50[0x60 - 0x50];
+    u32 mGradTop;       // 0x60: offset of the gradation's top colour (0: none)
+    u32 mGradBottom;    // 0x64: and bottom colour
+    u8 mFog;            // 0x68
+    u8 mRaster;         // 0x69
+
+    const u8 *GetGradTop() const { return mGradTop == 0 ? NULL : (const u8 *)this + mGradTop; }
+    const u8 *GetGradBottom() const { return mGradBottom == 0 ? NULL : (const u8 *)this + mGradBottom; }
 };
 
 // A camera setting of the map: a rotation and a scale.
@@ -394,7 +425,7 @@ public:
     // The highest of the ground heights around pos (a tile each way), a little above it.
     fx32 GetMaxGroundHeight(MFx32Point pos);
     DinoFieldHole *CreateHole(MFx32Point pos);
-    void CreateRockHole(MFx32Point pos, u32 arg);
+    void CreateRockHole(MFx32Point pos, long arg);
     // The open rock hole within 1.5 of pos, or NULL.
     DinoFieldHole *FindRockHole(MFx32Point pos);
     BOOL IsWalkable(fx32 x, fx32 y, fx32 *height);
@@ -436,7 +467,7 @@ public:
             Step(dir, step, runA, runFrames, c);
         }
     }
-    void WalkOnLand0(u32 dir);
+    void WalkOnLand0(u32 dir, u32 run);
     void CreateKasekiRock(u32 index);
     DinoFieldKasekiRock *GetKasekiRock(u32 index) { return mKasekiRocks[index]; }
     // Makes the kaseki rocks the backup has, if this is their map.
@@ -446,7 +477,7 @@ public:
     // Reloads the map the field is on: the charas, the fellows' places (with whom they follow), the kaseki rocks.
     void ReloadMap();
     void HideUnk2B4();
-    void WalkOnLand1(u32 dir);
+    void WalkOnLand1(u32 dir, u32 run);
     void WalkInWater(u32 dir, u32 run);
     MTask *CreateMoneyShowTask();
     MTask *CreateMoneyHideTask();
@@ -473,6 +504,8 @@ public:
     MSmartOam *GetOam();
     void SetUnk238(u32 value);
     u32 GetBgm();
+    u32 GetCharaSlotCount() { return 100; }
+    DinoFieldChara *GetCharaSlot(u32 i) { return mCharas[i]; }
     void FadeInPict(MDisplay *display, u32 *id, MExtAffinePicture **pict, u32 newId, MPoint pos, u32 frames, long unk);
     // Loads the picture in the background and cross-fades it in over the old one (FadeInPict's task).
     void LoadFadeInPict(MDisplay *display, MView *old, MExtAffinePicture **pict, u32 id, MPoint pos, u32 frames, long unk);
@@ -667,8 +700,7 @@ public:
     u8 mHasPicture;         // 0xCD: the font and the picture below are loaded
     MFont *mFont;           // 0xD0
     MPictureFile mPicture;  // 0xD4
-    u32 mUnk108;            // 0x108
-    u32 mUnk10C;            // 0x10C
+    MPoint mPictPos;        // 0x108: where the next picture command shows its picture
     MScreen *mScreen;       // 0x110: the field's screen
     FSFileID *mEpisodes;    // 0x114: each episode's file, once looked up
     u8 mEpisodesChanged;    // 0x118

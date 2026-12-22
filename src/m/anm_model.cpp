@@ -1,6 +1,7 @@
 // The animated 3D objects (MAnmModelBase and its kinds) and MPolygonChar, which plays them from a scene script.
-// Not decompiled yet: TintPalette, most of the Unk0C updates, MPolygonChar::Load (the script reader) and the
-// node data reader.
+// Not decompiled yet: most of the Unk0C updates.
+
+#pragma ipa file
 
 #include "m/anm_model.h"
 #include "m/3d_model.h"
@@ -8,10 +9,13 @@
 #include "m/3d_scene.h"
 #include "m/3d_ryusen.h"
 #include "m/polygon_char.h"
+#include "m/anm_model_kinds.h"
 #include "m/process_pause.h"
 #include "m/heap.h"
 #include "game/dino_sound.h"
 #include "nitro/mi.h"
+#include "m/file.h"
+#include <string.h>
 
 // Keeps a scene from drawing for the rest of the scope.
 class M3DSceneDisable {
@@ -156,19 +160,17 @@ void MAnmModelBase::Unk10() {
 void MAnmModelBase::Unk0C() {
 }
 
-#pragma opt_strength_reduction off
 // A track's value at a frame: random between the keys' bounds, interpolated between the keys around the frame
 // (the last key's bounds after the last key, the first key's before the first).
-// NONMATCHING: the game reloads the track's size in the search loop and recomputes the track's address at each use,
-// and keeps the 64-bit operands on the stack.
+#pragma opt_common_subs off
 int MAnmModelBase::GetValue(int track, int frame) {
     u32 count = mTracks[track].size();
     if (count == 0) {
         return 0;
     }
-    u32 i;
+    int i;
     for (i = 0; i < mTracks[track].size(); i++) {
-        if (frame + 0x10 < mTracks[track][i].mFrame) {
+        if ((int)(frame + 0x10) < mTracks[track][i].mFrame) {
             break;
         }
     }
@@ -180,20 +182,28 @@ int MAnmModelBase::GetValue(int track, int frame) {
         MAnmKey *key = &mTracks[track][0];
         return key->mMin + mRandom.Next(key->mMax - key->mMin);
     }
-    MAnmKey *a = &mTracks[track][i - 1];
-    MAnmKey *b = &mTracks[track][i];
-    s64 span = (s64)b->mFrame - a->mFrame;
+    MAnmKey *keys = &mTracks[track][0];
+    MAnmKey *a = &keys[i - 1];
+    s64 aFrame = a->mFrame;
+    MAnmKey *b = &keys[i];
+    s64 aMin = a->mMin;
+    s64 bMin = b->mMin;
+    s64 aMax = a->mMax;
+    s64 bMax = b->mMax;
+    s64 span = (s64)b->mFrame - aFrame;
     frame += 0x10;
-    s64 t = (s64)frame - a->mFrame;
+    s64 t = (s64)frame - aFrame;
     s64 u = span - t;
     if (span == 0) {
-        return a->mMin + mRandom.Next(a->mMax - a->mMin);
+        return (int)aMin + mRandom.Next((int)aMax - (int)aMin);
     }
-    int lo = ((s64)a->mMin * u + (s64)b->mMin * t) / span;
-    int hi = ((s64)a->mMax * u + (s64)b->mMax * t) / span;
+    int lo = (aMin * u + bMin * t) / span;
+    int hi = (aMax * u + bMax * t) / span;
     return lo + mRandom.Next(hi - lo);
 }
 
+#pragma opt_common_subs reset
+#pragma opt_strength_reduction off
 void MAnmModelBase::PlaySounds(int frame) {
     if (mSounds.size() != 0) {
         for (u32 i = 0; i < mSounds.size(); i++) {
@@ -206,6 +216,8 @@ void MAnmModelBase::PlaySounds(int frame) {
 }
 #pragma opt_strength_reduction reset
 
+// Blends the palette toward the color and queues it over the old one.
+#pragma opt_dead_assignments off
 void MAnmModelBase::TintPalette(u16 color, fx32 amount) {
     if (mResource == NULL) {
         return;
@@ -221,20 +233,21 @@ void MAnmModelBase::TintPalette(u16 color, fx32 amount) {
     int r = (color & 0x1F) * amount;
     int g = ((color >> 5) & 0x1F) * amount;
     int b = ((color >> 10) & 0x1F) * amount;
-    fx32 keep = 0x1000 - amount;
+    amount = 0x1000 - amount;
     for (u32 i = 0; i < size / 2; i++) {
         u16 c = ((u16 *) palette)[i];
-        int cr = c & 0x1F;
-        int cg = (c >> 5) & 0x1F;
-        int cb = (c >> 10) & 0x1F;
-        cr = (cr * keep + r) >> 12;
-        cg = (cg * keep + g) >> 12;
-        cb = (cb * keep + b) >> 12;
-        tinted[i] = cr | (cg << 5) | (cb << 10);
+        int cr = (c & 0x1F) * amount;
+        int cg = ((c >> 5) & 0x1F) * amount;
+        int cb = ((c >> 10) & 0x1F) * amount;
+        int R = (cr + r) >> 12;
+        int G = (cg + g) >> 12;
+        int B = (cb + b) >> 12;
+        tinted[i] = (B << 10) | (G << 5) | R;
     }
-    mScene->LoadPltt(plttKey, tinted);
+    mScene->QueueD0((const void *)plttKey, (u32)tinted, size);
     mScene->QueueE8(NULL, (u32) tinted);
 }
+#pragma opt_dead_assignments reset
 
 void MAnmModelBase::ClearTransformTracks() {
     mTracks[6].clear();
@@ -383,7 +396,6 @@ MAnmModelBase::~MAnmModelBase() {
 
 // Emits a particle (a copy of the model, placed by the transform tracks) every so often, and moves the live ones
 // along their z axes.
-// NONMATCHING: the game loads a particle's speed before the particle (r1/r0 swapped).
 void MAnmEmit::Unk0C() {
     if (!mLoaded) {
         return;
@@ -480,7 +492,9 @@ void MAnmEmit::Unk0C() {
     }
 }
 
-// NONMATCHING: the game keeps the sine table's address in a register and works out both angles' indices first.
+// Scales a by the fx32 b (the inline's operand order picks the game's product registers).
+static inline fx32 MAnmScale(fx32 a, fx32 b) { return b * a >> FX32_SHIFT; }
+
 // Aims the scene's camera: orbits the target (tracks 3, 4: angles, 6: distance), smoothed (11), with the field of
 // view (7) and a sway (8, 9: amounts, 10: period).
 void MAnmTargetCamera::Unk0C() {
@@ -529,17 +543,17 @@ void MAnmTargetCamera::Unk0C() {
     int p = ((u16)pitch >> 4) * 2;
     int y = ((u16)yaw >> 4) * 2;
     VecFx32 v;
-    v.x = distance * table[p + 1] >> FX32_SHIFT;
-    v.y = distance * table[p] >> FX32_SHIFT;
+    v.x = MAnmScale(distance, table[p + 1]);
+    v.y = MAnmScale(distance, table[p]);
     v.z = v.x;
-    fx16 sinYaw = table[y];
-    v.x = mPos.x + (sinYaw * v.z >> FX32_SHIFT);
+    const fx16 sinYaw = table[y];
+    v.x = mPos.x + (v.z * sinYaw >> FX32_SHIFT);
     v.y += mPos.y;
     fx16 cosYaw = table[y + 1];
     v.z = mPos.z + (v.z * cosYaw >> FX32_SHIFT);
     mScene->SetCameraPos(&v);
-    mScene->SetCameraTarget(&mPos);
     fx16 sin0 = table[0];
+    mScene->SetCameraTarget(&mPos);
     v.x = FX_Mul(sin0, cosYaw);
     v.y = table[1];
     v.z = -FX_Mul(sin0, sinYaw);
@@ -703,7 +717,7 @@ struct MAnmName {
 #pragma force_active on
 
 // Makes a key from a script line's values if it has a value (flags[1]), and a maximum (flags[2]).
-static BOOL MAnmMakeKey(MAnmKey *key, int frame, const u8 *flags, const int *values) {
+BOOL MAnmMakeKey(MAnmKey *key, int frame, const u8 *flags, const int *values) {
     if (flags[1] == 1) {
         key->mFrame = frame;
         key->mMin = values[1];
@@ -717,7 +731,7 @@ static BOOL MAnmMakeKey(MAnmKey *key, int frame, const u8 *flags, const int *val
     return FALSE;
 }
 
-static int MAnmStrCaseCmp(const char *s1, const char *s2) {
+int MAnmStrCaseCmp(const char *s1, const char *s2) {
     while (*s1 != 0 && *s2 != 0) {
         char c1 = *s1;
         char c2 = *s2;
@@ -736,7 +750,7 @@ static int MAnmStrCaseCmp(const char *s1, const char *s2) {
     return *s1 - *s2;
 }
 
-static int MAnmLookup(const char *name, const MAnmName *table) {
+int MAnmLookup(const char *name, const MAnmName *table) {
     while (table->mValue != -1) {
         if (MAnmStrCaseCmp(table->mName, name) == 0) {
             break;
@@ -783,6 +797,333 @@ void MPolygonChar::Reset() {
 }
 #pragma opt_propagation reset
 
+extern "C" const char data_020bb8bc[];  // "script"
+extern "C" const char data_020bb8c4[];  // "model"
+extern "C" const char data_020bb8cc[];  // "kasekium00"
+extern "C" const char data_020bb8d8[];  // "loop"
+extern "C" const char data_020bb8e0[];  // "absolute"
+extern "C" const char data_020bb8ec[];  // "attribute"
+extern "C" const char data_020bb8f8[];  // "emitter"
+extern "C" const char data_020bb900[];  // "trace"
+extern "C" const char data_020bb908[];  // "camera"
+extern "C" const char data_020bb910[];  // "sound"
+extern "C" const char data_020bb918[];  // "wait"
+extern "C" const char data_020bb920[];  // "loopframe"
+extern "C" const char data_020bb92c[];  // "endframe"
+extern "C" const char data_020bb938[];  // "name"
+extern "C" const char data_020bb940[];  // "parent"
+extern "C" const MAnmName data_0208b078[];  // a model's track names
+extern "C" const MAnmName data_0208afc0[];  // an emitter's
+extern "C" const MAnmName data_0208b010[];  // a camera target's
+extern "C" const MAnmName data_0208af88[];  // a trail's
+extern "C" const VecFx32 data_0208af70;     // the camera target's rotation (none)
+extern "C" {
+char *ReadLine(char **p);
+fx32 ParseFx32(char **p);
+void ReadField(char **p, char *out);
+BOOL SkipComma(char **p);
+s32 ParseInt(char **p);
+void SkipWhitespace(char **p);
+}
+
+// NONMATCHING (99.97%): the game keeps the (unused) line counter in an ordinary stack slot; ours drops it unless it is
+// volatile, which moves it to the top of the frame. With the counter kept as a plain variable (probe: pass it to an
+// empty out-of-line function) every other slot and instruction matches.
+// Reads the scene script: after its "script" line, sections that each make an object (a model, emitter, trail,
+// camera target or sound) followed by lines of keys for it ("wait" moves the key frame on).
+void MPolygonChar::Load(const char *script, const char *model) {
+    char *text;
+    MProcessPause pause(this, &mMutex, &mPauseCount);
+    MFile file;
+    char *path = new char[0x200];
+    int slash = 0;
+    char dir[0x100];
+    strcpy(dir, script);
+    for (u32 i = 0; i < strlen(dir); i++) {
+        if (dir[i] == '/') {
+            slash = i;
+        }
+    }
+    dir[slash + 1] = 0;
+    Reset();
+    if (file.Open(std::string(script))) {
+        text = new char[file.GetLength() + 1];
+        text[file.GetLength()] = 0;
+        file.Read(text, file.GetLength());
+        file.Close();
+        char *cursor = text;
+        int mode = -1;
+        volatile int lineNo = 1;
+        BOOL started = FALSE;
+        u32 count = 0;
+        MAnmModelBase *anm;
+        int frame;
+        MAnmKey key;
+        for (char *line = ReadLine(&cursor); line != NULL; line = ReadLine(&cursor)) {
+            int i;
+            for (i = 0; i < 16; i++) {
+                mFieldPresent[i] = mFieldNumeric[i] = 0;
+            }
+            int n = 0;
+            do {
+                ReadField(&line, mFields[n]);
+                mFieldPresent[n] = 1;
+                n++;
+            } while (n < 16 && SkipComma(&line));
+            for (i = 0; i < 16; i++) {
+                if (mFieldPresent[i]) {
+                    char *field = mFields[i];
+                    mFieldValues[i] = ParseFx32(&field);
+                    if (mFieldValues[i] != 0x7fffffff) {
+                        mFieldNumeric[i] = 1;
+                    }
+                }
+            }
+            if (MAnmStrCaseCmp(mFields[0], data_020bb8bc) == 0) {
+                started = TRUE;
+                continue;
+            }
+            if (!started) {
+                continue;
+            }
+            if (mFields[0][0] == '#' || mFields[0][0] == 0 || MAnmStrCaseCmp(mFields[0], data_020bb8bc) == 0) {
+            } else if (MAnmStrCaseCmp(mFields[0], data_020bb8c4) == 0) {
+                frame = 0;
+                if (MAnmStrCaseCmp(mFields[1], data_020bb8cc) != 0 || ((u32)mUnk84 & 2)) {
+                    anm = new MAnmModel((M3DScene *)mUnk80);
+                    if (model != NULL && mUnk74 == NULL) {
+                        strcpy(mFields[1], model);
+                    }
+                    strcpy(path, dir);
+                    strcat(path, mFields[1]);
+                    anm->Load(path, FALSE);
+                    anm->Run();
+                    anm->mFollowParent = mUnkAC;
+                    anm->SetRotRef(&mRot);
+                    anm->SetPosRef(&mPos);
+                    anm->SetUnk134(mUnkB0);
+                    anm->mVisible = FALSE;
+                    for (int i = 3; i < 6; i++) {
+                        if (mFieldPresent[i] == 1) {
+                            if (MAnmStrCaseCmp(mFields[i], data_020bb8d8) == 0) {
+                                anm->mUnkF4 = 1;
+                            }
+                            if (MAnmStrCaseCmp(mFields[i], data_020bb8e0) == 0) {
+                                anm->mUnk1A4 = 1;
+                            }
+                            if (MAnmStrCaseCmp(mFields[i], data_020bb8ec) == 0) {
+                                anm->SetUnk138(mUnkA4);
+                            }
+                        }
+                    }
+                    if (mFieldNumeric[2] == 1) {
+                        anm->SetFrames(mFieldValues[2] >> 8, 0x40000000);
+                    } else {
+                        anm->SetFrames(0, 0x40000000);
+                    }
+                    anm->unk100 = count++;
+                    mParallel.AddHead(anm);
+                    if (mUnk74 == NULL) {
+                        mUnk74 = anm;
+                    }
+                    mode = 0;
+                } else {
+                    mode = -2;
+                }
+            } else if (MAnmStrCaseCmp(mFields[0], data_020bb8f8) == 0) {
+                frame = 0;
+                anm = new MAnmEmit((M3DScene *)mUnk80);
+                strcpy(path, dir);
+                strcat(path, mFields[1]);
+                anm->Load(path, FALSE);
+                anm->Run();
+                anm->mFollowParent = mUnkAC;
+                anm->SetRotRef(&mRot);
+                anm->SetPosRef(&mPos);
+                anm->SetUnk134(mUnkB0);
+                anm->SetUnk138(0x7FFF);
+                anm->mVisible = FALSE;
+                if (mFieldNumeric[2] == 1) {
+                    anm->mStartFrame = mFieldValues[2] >> 8;
+                } else {
+                    anm->mStartFrame = 0;
+                }
+                anm->mEndFrame = 0x40000000;
+                for (int i = 3; i < 6; i++) {
+                    if (mFieldPresent[i] == 1) {
+                        if (MAnmStrCaseCmp(mFields[i], data_020bb8e0) == 0) {
+                            anm->mUnk1A4 = 1;
+                        }
+                        if (MAnmStrCaseCmp(mFields[i], data_020bb8ec) == 0) {
+                            anm->SetUnk138(mUnkA4);
+                        }
+                    }
+                }
+                anm->unk100 = count++;
+                mParallel.AddHead(anm);
+                mode = 1;
+            } else if (MAnmStrCaseCmp(mFields[0], data_020bb900) == 0) {
+                MAnmModelBase *target = NULL;
+                int jointA = -1;
+                int jointB = -1;
+                frame = 0;
+                for (MTask *task = mParallel.mHead; task != NULL; task = task->mNext) {
+                    MAnmModelBase *other = (MAnmModelBase *)task;
+                    if (MAnmStrCaseCmp(other->mName.c_str(), mFields[1]) == 0) {
+                        target = other;
+                        if (strlen(mFields[2]) != 0) {
+                            jointA = other->mModel->FindJoint(mFields[2]);
+                        }
+                        if (strlen(mFields[3]) != 0) {
+                            jointB = other->mModel->FindJoint(mFields[3]);
+                        }
+                        break;
+                    }
+                }
+                anm = new MAnmRyusen((M3DScene *)mUnk80, target, jointA, jointB);
+                anm->mStartFrame = 1;
+                anm->mEndFrame = 0xFFFF;
+                anm->Run();
+                strcpy(path, dir);
+                strcat(path, mFields[1]);
+                anm->mStartFrame = mFieldNumeric[4] == 1 ? mFieldValues[4] >> 8 : 0;
+                anm->mEndFrame = 0x40000000;
+                if (mFieldNumeric[5] == 1) {
+                    anm->mEndFrame = mFieldValues[5] >> 8;
+                }
+                anm->unk100 = count++;
+                mParallel.AddHead(anm);
+                mode = 5;
+            } else if (MAnmStrCaseCmp(mFields[0], data_020bb908) == 0) {
+                frame = 0;
+                if ((u32)mUnk84 & 4) {
+                    anm = new MAnmTargetCamera((M3DScene *)mUnk80);
+                    anm->mStartFrame = 1;
+                    anm->mEndFrame = 0xFFFF;
+                    anm->Run();
+                    for (int i = 3; i < 6; i++) {
+                        if (mFieldPresent[i] == 1 && MAnmStrCaseCmp(mFields[i], data_020bb8e0) == 0) {
+                            anm->mUnk1A4 = 1;
+                        }
+                    }
+                    anm->SetRotRef(&data_0208af70);
+                    mUnk78 = anm;
+                    mParallel.AddHead(anm);
+                    mode = 2;
+                } else {
+                    mode = -2;
+                }
+            } else if (MAnmStrCaseCmp(mFields[0], data_020bb910) == 0) {
+                frame = 0;
+                anm = new MAnmSE((M3DScene *)mUnk80);
+                anm->Run();
+                anm->mFollowParent = mUnkAC;
+                anm->mActive = TRUE;
+                anm->mStartFrame = mFieldNumeric[2] == 1 ? mFieldValues[2] >> 8 : 0;
+                anm->mEndFrame = 0x40000000;
+                mParallel.AddHead(anm);
+                mode = 100;
+            } else {
+                if (mode == -2) {
+                    continue;
+                }
+                if (mode == -1) {
+                    break;
+                }
+                if (MAnmStrCaseCmp(mFields[0], data_020bb918) == 0) {
+                    MAnmMakeKey(&key, frame, mFieldNumeric, (const int *)mFieldValues);
+                    frame += key.mMin >> 8;
+                } else if (MAnmStrCaseCmp(mFields[0], data_020bb920) == 0) {
+                    anm->mLoopFrame = frame;
+                } else if (MAnmStrCaseCmp(mFields[0], data_020bb92c) == 0) {
+                    anm->mEndFrame = frame;
+                } else if (MAnmStrCaseCmp(mFields[0], data_020bb938) == 0) {
+                    anm->mName = mFields[1];
+                } else if (MAnmStrCaseCmp(mFields[0], data_020bb940) == 0) {
+                    MAnmModelBase *parent = NULL;
+                    for (MTask *task = mParallel.mHead; task != NULL; task = task->mNext) {
+                        MAnmModelBase *other = (MAnmModelBase *)task;
+                        if (MAnmStrCaseCmp(other->mName.c_str(), mFields[1]) == 0) {
+                            int joint = -1;
+                            parent = other;
+                            if (strlen(mFields[2]) != 0) {
+                                joint = other->mModel->FindJoint(mFields[2]);
+                            }
+                            anm->SetParent(other, joint);
+                            break;
+                        }
+                    }
+                    if (parent == NULL && mUnk43C != NULL) {
+                        for (MTask *task = mUnk43C->mParallel.mHead; task != NULL; task = task->mNext) {
+                            MAnmModelBase *other = (MAnmModelBase *)task;
+                            if (MAnmStrCaseCmp(other->mName.c_str(), mFields[1]) == 0) {
+                                int joint = -1;
+                                if (strlen(mFields[2]) != 0) {
+                                    joint = other->mModel->FindJoint(mFields[2]);
+                                }
+                                anm->SetParent(other, joint);
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    switch (mode) {
+                    case 0: {
+                        int track = MAnmLookup(mFields[0], data_0208b078);
+                        if (track == 32) {
+                            if (mFieldNumeric[1] == 1) {
+                                key.mFrame = mFieldValues[1] >> 8;
+                                key.mUnkC = 0;
+                                for (i = 0; i < 9; i++) {
+                                    if (mFieldNumeric[2 + i] == 1) {
+                                        key.mMin = mFieldValues[2 + i];
+                                        key.mMax = mFieldValues[2 + i];
+                                        anm->mTracks[i].push_back(key);
+                                    }
+                                }
+                            }
+                        } else if (track != 33 && track != -1) {
+                            MAnmMakeKey(&key, frame, mFieldNumeric, (const int *)mFieldValues);
+                            anm->mTracks[track].push_back(key);
+                        }
+                        break;
+                    }
+                    case 1: {
+                        int track = MAnmLookup(mFields[0], data_0208afc0);
+                        if (track != -1) {
+                            MAnmMakeKey(&key, frame, mFieldNumeric, (const int *)mFieldValues);
+                            anm->mTracks[track].push_back(key);
+                        }
+                        break;
+                    }
+                    case 2: {
+                        int track = MAnmLookup(mFields[0], data_0208b010);
+                        if (track != -1) {
+                            MAnmMakeKey(&key, frame, mFieldNumeric, (const int *)mFieldValues);
+                            if ((u32)mUnk84 & 4) {
+                                anm->mTracks[track].push_back(key);
+                            }
+                        }
+                        break;
+                    }
+                    case 5: {
+                        int track = MAnmLookup(mFields[0], data_0208af88);
+                        if (track != -1) {
+                            MAnmMakeKey(&key, frame, mFieldNumeric, (const int *)mFieldValues);
+                            anm->mTracks[track].push_back(key);
+                        }
+                        break;
+                    }
+                    }
+                }
+            }
+            lineNo++;
+        }
+        delete[] text;
+    }
+    delete[] path;
+}
+
 MPolygonChar::~MPolygonChar() {
 }
 
@@ -815,6 +1156,245 @@ void MPolygonChar::Idle() {
                 mUnk7C->Run();
             }
         }
+    }
+}
+
+extern "C" const char data_020bb948[];  // "<node_scale_data"
+extern "C" const char data_020bb95c[];  // "<node_rotate_data"
+extern "C" const char data_020bb970[];  // "<node_translate_data"
+extern "C" const char data_020bb988[];  // "</"
+extern "C" const char data_020bb98c[];  // "<scale_x"
+extern "C" const char data_020bb998[];  // "data_size=\""
+extern "C" const char data_020bb9a4[];  // "data_head=\""
+extern "C" const char data_020bb9b0[];  // "<scale_y"
+extern "C" const char data_020bb9bc[];  // "<scale_z"
+extern "C" const char data_020bb9c8[];  // "<rotate_x"
+extern "C" const char data_020bb9d4[];  // "<rotate_y"
+extern "C" const char data_020bb9e0[];  // "<rotate_z"
+extern "C" const char data_020bb9ec[];  // "<translate_x"
+extern "C" const char data_020bb9fc[];  // "<translate_y"
+extern "C" const char data_020bba0c[];  // "<translate_z"
+
+// (Pushed through a reference, which gives the game's order for push_back's byte temps under -ipa file.)
+static inline void MAnmPush(std::vector<void *> &v, void *const &x) {
+    v.push_back(x);
+}
+
+// Loads a node animation file (XML-like): the node's scale, rotate and translate value lists, then for each axis
+// its keys (data_size values from data_head, one every 16 frames) into the transform tracks.
+void MAnmLoadTracks(const char *path, MAnmModelBase *model) {
+    MFile file;
+    std::vector<void *> scales;
+    std::vector<void *> rotates;
+    std::vector<void *> translates;
+    if (file.Open(std::string(path))) {
+        char *text = new char[file.GetLength() + 1];
+        text[file.GetLength()] = 0;
+        file.Read(text, file.GetLength());
+        file.Close();
+        char *cursor = text;
+        int mode = 0;
+        model->mTracks[6].clear();
+        model->mUnk11A = TRUE;
+        model->mTracks[7].clear();
+        model->mUnk11A = TRUE;
+        model->mTracks[8].clear();
+        model->mUnk11A = TRUE;
+        model->mTracks[3].clear();
+        model->mUnk11A = TRUE;
+        model->mTracks[4].clear();
+        model->mUnk11A = TRUE;
+        model->mTracks[5].clear();
+        model->mUnk11A = TRUE;
+        model->mTracks[0].clear();
+        model->mUnk11A = TRUE;
+        model->mTracks[1].clear();
+        model->mUnk11A = TRUE;
+        model->mTracks[2].clear();
+        model->mUnk11A = TRUE;
+        char *line;
+        void *value;
+        MAnmKey key;
+        for (line = ReadLine(&cursor); line != NULL; line = ReadLine(&cursor)) {
+            SkipWhitespace(&line);
+            switch (mode) {
+            case 1:
+                do {
+                    SkipWhitespace(&line);
+                    value = (void *)ParseFx32(&line);
+                    if (value != (void *)0x7fffffff) {
+                        MAnmPush(scales, value);
+                    }
+                } while (value != (void *)0x7fffffff);
+                break;
+            case 2:
+                do {
+                    SkipWhitespace(&line);
+                    value = (void *)ParseFx32(&line);
+                    if (value != (void *)0x7fffffff) {
+                        MAnmPush(rotates, value);
+                    }
+                } while (value != (void *)0x7fffffff);
+                break;
+            case 3:
+                do {
+                    SkipWhitespace(&line);
+                    value = (void *)ParseFx32(&line);
+                    if (value != (void *)0x7fffffff) {
+                        MAnmPush(translates, value);
+                    }
+                } while (value != (void *)0x7fffffff);
+                break;
+            }
+            if (strncmp(data_020bb948, line, 10) == 0) {
+                mode = 1;
+            }
+            if (strncmp(data_020bb95c, line, 10) == 0) {
+                mode = 2;
+            }
+            if (strncmp(data_020bb970, line, 10) == 0) {
+                mode = 3;
+            }
+            if (strncmp(data_020bb988, line, 2) == 0) {
+                mode = 0;
+            }
+            if (strncmp(data_020bb98c, line, 8) == 0) {
+                std::string tag(line);
+                char *p = (char *)tag.c_str();
+                p += tag.find(data_020bb998, 0) + strlen(data_020bb998);
+                int size = ParseInt(&p);
+                p = (char *)tag.c_str();
+                p += tag.find(data_020bb9a4, 0) + strlen(data_020bb9a4);
+                int head = ParseInt(&p);
+                for (int i = 0; i < size; i++) {
+                    key.mFrame = (i + 1) << 4;
+                    key.mMin = (int)scales[i + head];
+                    key.mMax = (int)scales[i + head];
+                    model->mTracks[6].push_back(key);
+                }
+            }
+            if (strncmp(data_020bb9b0, line, 8) == 0) {
+                std::string tag(line);
+                char *p = (char *)tag.c_str();
+                p += tag.find(data_020bb998, 0) + strlen(data_020bb998);
+                int size = ParseInt(&p);
+                p = (char *)tag.c_str();
+                p += tag.find(data_020bb9a4, 0) + strlen(data_020bb9a4);
+                int head = ParseInt(&p);
+                for (int i = 0; i < size; i++) {
+                    key.mFrame = (i + 1) << 4;
+                    key.mMin = (int)scales[i + head];
+                    key.mMax = (int)scales[i + head];
+                    model->mTracks[7].push_back(key);
+                }
+            }
+            if (strncmp(data_020bb9bc, line, 8) == 0) {
+                std::string tag(line);
+                char *p = (char *)tag.c_str();
+                p += tag.find(data_020bb998, 0) + strlen(data_020bb998);
+                int size = ParseInt(&p);
+                p = (char *)tag.c_str();
+                p += tag.find(data_020bb9a4, 0) + strlen(data_020bb9a4);
+                int head = ParseInt(&p);
+                for (int i = 0; i < size; i++) {
+                    key.mFrame = (i + 1) << 4;
+                    key.mMin = (int)scales[i + head];
+                    key.mMax = (int)scales[i + head];
+                    model->mTracks[8].push_back(key);
+                }
+            }
+            if (strncmp(data_020bb9c8, line, 9) == 0) {
+                std::string tag(line);
+                char *p = (char *)tag.c_str();
+                p += tag.find(data_020bb998, 0) + strlen(data_020bb998);
+                int size = ParseInt(&p);
+                p = (char *)tag.c_str();
+                p += tag.find(data_020bb9a4, 0) + strlen(data_020bb9a4);
+                int head = ParseInt(&p);
+                for (int i = 0; i < size; i++) {
+                    key.mFrame = (i + 1) << 4;
+                    key.mMin = (int)rotates[i + head];
+                    key.mMax = (int)rotates[i + head];
+                    model->mTracks[3].push_back(key);
+                }
+            }
+            if (strncmp(data_020bb9d4, line, 9) == 0) {
+                std::string tag(line);
+                char *p = (char *)tag.c_str();
+                p += tag.find(data_020bb998, 0) + strlen(data_020bb998);
+                int size = ParseInt(&p);
+                p = (char *)tag.c_str();
+                p += tag.find(data_020bb9a4, 0) + strlen(data_020bb9a4);
+                int head = ParseInt(&p);
+                for (int i = 0; i < size; i++) {
+                    key.mFrame = (i + 1) << 4;
+                    key.mMin = (int)rotates[i + head];
+                    key.mMax = (int)rotates[i + head];
+                    model->mTracks[4].push_back(key);
+                }
+            }
+            if (strncmp(data_020bb9e0, line, 9) == 0) {
+                std::string tag(line);
+                char *p = (char *)tag.c_str();
+                p += tag.find(data_020bb998, 0) + strlen(data_020bb998);
+                int size = ParseInt(&p);
+                p = (char *)tag.c_str();
+                p += tag.find(data_020bb9a4, 0) + strlen(data_020bb9a4);
+                int head = ParseInt(&p);
+                for (int i = 0; i < size; i++) {
+                    key.mFrame = (i + 1) << 4;
+                    key.mMin = (int)rotates[i + head];
+                    key.mMax = (int)rotates[i + head];
+                    model->mTracks[5].push_back(key);
+                }
+            }
+            if (strncmp(data_020bb9ec, line, 12) == 0) {
+                std::string tag(line);
+                char *p = (char *)tag.c_str();
+                p += tag.find(data_020bb998, 0) + strlen(data_020bb998);
+                int size = ParseInt(&p);
+                p = (char *)tag.c_str();
+                p += tag.find(data_020bb9a4, 0) + strlen(data_020bb9a4);
+                int head = ParseInt(&p);
+                for (int i = 0; i < size; i++) {
+                    key.mFrame = (i + 1) << 4;
+                    key.mMin = (int)translates[i + head];
+                    key.mMax = (int)translates[i + head];
+                    model->mTracks[0].push_back(key);
+                }
+            }
+            if (strncmp(data_020bb9fc, line, 12) == 0) {
+                std::string tag(line);
+                char *p = (char *)tag.c_str();
+                p += tag.find(data_020bb998, 0) + strlen(data_020bb998);
+                int size = ParseInt(&p);
+                p = (char *)tag.c_str();
+                p += tag.find(data_020bb9a4, 0) + strlen(data_020bb9a4);
+                int head = ParseInt(&p);
+                for (int i = 0; i < size; i++) {
+                    key.mFrame = (i + 1) << 4;
+                    key.mMin = (int)translates[i + head];
+                    key.mMax = (int)translates[i + head];
+                    model->mTracks[1].push_back(key);
+                }
+            }
+            if (strncmp(data_020bba0c, line, 12) == 0) {
+                std::string tag(line);
+                char *p = (char *)tag.c_str();
+                p += tag.find(data_020bb998, 0) + strlen(data_020bb998);
+                int size = ParseInt(&p);
+                p = (char *)tag.c_str();
+                p += tag.find(data_020bb9a4, 0) + strlen(data_020bb9a4);
+                int head = ParseInt(&p);
+                for (int i = 0; i < size; i++) {
+                    key.mFrame = (i + 1) << 4;
+                    key.mMin = (int)translates[i + head];
+                    key.mMax = (int)translates[i + head];
+                    model->mTracks[2].push_back(key);
+                }
+            }
+        }
+        delete[] text;
     }
 }
 
@@ -905,15 +1485,10 @@ MAnmSE::~MAnmSE() {
 
 #pragma auto_inline off
 template class std::__vec_deleter<MAnmKey, std::allocator<MAnmKey> >;
-// (The script reader makes arrays of key vectors and trail models; until it is decompiled, this keeps the
-// constructors it uses out of line.)
-#pragma dont_inline on
-void MAnmMakeArrays() {
-    delete[] new std::vector<MAnmKey>[1];
-    delete[] new M3DRyusen[1];
-}
-#pragma dont_inline reset
+template std::__vec_deleter<MAnmKey, std::allocator<MAnmKey> &>::~__vec_deleter();
 
+template std::string::size_type std::string::find(const char *s, std::string::size_type pos,
+                                                  std::string::size_type n) const;
 // (Calling find here instantiates it with the name the game's callers use.)
 #pragma dont_inline on
 std::string::size_type MAnmModelFindAnchor(const std::string &s, const char *text) {
@@ -923,3 +1498,6 @@ std::string::size_type MAnmModelFind3Anchor(const std::string &s, const char *te
     return s.find(text, 0, 0);
 }
 #pragma dont_inline reset
+
+// (The reallocation helper's allocate goes ahead of its deleter's destructor, as in the game.)
+template void std::__vec_deleter<MAnmKey, std::allocator<MAnmKey> &>::allocate(size_t n, Metrowerks::int2type<true>);

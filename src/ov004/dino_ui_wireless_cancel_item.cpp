@@ -2,6 +2,7 @@
 // Only the destructors are decompiled so far.
 
 // Derived destructors have their bases' destructor bodies inlined; auto-inlining the ones defined above does that.
+#pragma ipa file
 #pragma auto_inline on
 
 #include "m/display.h"
@@ -234,9 +235,11 @@ DinoUiWirelessCancel::DinoUiWirelessCancel(u8 *cancelled) : MMenu(0) {
 
 #pragma auto_inline on
 
+#pragma auto_inline off
 void DinoUiWirelessCancel::Cancel() {
     *mCancelled = TRUE;
 }
+#pragma auto_inline reset
 
 extern const u32 data_0208ad7c; // a text number
 const char *DinoUiChildScannerStartCannonParentItem::GetText() {
@@ -395,6 +398,21 @@ extern "C" struct {
     u8 unk00[0x4];
     DinoUiWirelessMatchState StateChildScan;    // 0x4
 } data_ov004_021743d0;
+
+// A new serial set running the task.
+static inline MTask *DinoUiNewSerial(MTask *a) {
+    MSerialTaskSet *set = new MSerialTaskSet(TRUE);
+    set->AddTail(a);
+    return set;
+}
+
+// A new parallel set running the two tasks.
+static inline MTask *DinoUiNewParallel(MTask *a, MTask *b) {
+    MParallelTaskSet *set = new MParallelTaskSet(TRUE);
+    set->AddTail(a);
+    set->AddTail(b);
+    return set;
+}
 
 static inline void AddParallel(MProcess *process, MTask *a, MTask *b, MTask *c, MTask *d) {
     MParallelTaskSet *parallel = &process->mParallel;
@@ -996,7 +1014,7 @@ void DinoUiCannonParentScanner::StateListen() {
 extern const u32 data_0208ab64;
 
 // Dims the screen, shows the count and starts being a parent with the owner's name.
-// NONMATCHING: the game swaps the stack slots of the ones digit and the show transfer
+// NONMATCHING: under -ipa file, two spill slots (the show transfer and mTens) take each other's places.
 void DinoUiCannonParentScanner::StateStart() {
     gCurrentDisplay->mBlend->Reset();
     gCurrentDisplay->mBlend->SetMode(3);
@@ -1029,15 +1047,8 @@ void DinoUiCannonParentScanner::StateStart() {
     MIi_CpuCopy16(player.name, ssid.name, sizeof(ssid.name));
     MTask *show = mOam->CreateShowTransfer();
     MTask *fade = gCurrentDisplay->mBlend->CreateFadeRatioAnime(0, 8, 10, 0);
-    MTask *start = mMultiPlay->CreateStartParentTask(&ssid, sizeof(ssid), 0);
-    MSerialTaskSet *starting = new MSerialTaskSet(TRUE);
-    starting->AddTail(start);
-    MParallelTaskSet *opening = new MParallelTaskSet(TRUE);
-    opening->AddTail(starting);
-    opening->AddTail(fade);
-    MSerialTaskSet *serial = &mSerial;
-    serial->AddTail(opening);
-    serial->AddTail(show);
+    mSerial.AddTail(DinoUiNewParallel(DinoUiNewSerial(mMultiPlay->CreateStartParentTask(&ssid, sizeof(ssid), 0)), fade),
+                    show);
     mTasks = new MParallelTaskSet;
     mParallel.AddTail(mTasks);
     mState = data_ov004_021742d0.StateShowCancel_04;
@@ -1081,7 +1092,6 @@ void DinoUiCannonParentScanner::StateReceived() {
 }
 
 // Collects the children's fossil rocks and profiles, and answers their pings.
-// NONMATCHING: the game gives the push_back tags other stack bytes
 void DinoUiCannonParentScanner::OnCountMessage(MMessage *msg) {
     switch (msg->mId) {
     case 0x100A5: {
@@ -1374,13 +1384,8 @@ void DinoUiChildScannerBattleConnect::StateStart() {
 extern const u32 data_0208ab90, data_0208ab94, data_0208ad70, data_0208ad74;
 
 
-static inline void AddMarkedChoice(DinoCommonWindowMenu *window, u32 id, const std::string &help,
-                                   const std::string &text) {
-    window->AddChoice(id, text, help);
-}
-
 // Offers to connect (or not) to the console, by its item.
-// NONMATCHING: the game keeps destroy flags for the marked choice's temporaries, and swaps r6/r7
+// (The marked choice is added under a condition, so its temporaries get destroy flags, as in the game.)
 void DinoUiChildScannerBattleConnect::StateConnect() {
     u32 anchor;
     u32 connect = data_0208ab94;
@@ -1401,8 +1406,8 @@ void DinoUiChildScannerBattleConnect::StateConnect() {
         std::string text(gDinoResource->GetText(connect));
         std::string help(gDinoResource->GetText(data_0208ad74));
         window->AddChoice(connect, text, help);
-        AddMarkedChoice(window, data_0208ab90, gDinoResource->GetText(data_0208ad70),
-                        std::string("*") + gDinoResource->GetText(data_0208ab90));
+        BOOL marked = TRUE;
+        marked && (window->AddChoice(data_0208ab90, std::string("*") + gDinoResource->GetText(data_0208ab90), gDinoResource->GetText(data_0208ad70)), TRUE);
     }
     mUnkE8->AddTail(window);
     mState = data_ov004_02174350.StateChoose_24;
@@ -1599,10 +1604,12 @@ DinoUiWirelessMatch::DinoUiWirelessMatch(u32 *result, u8 arg)
     mState = data_ov004_02174250.StateStart;
 }
 
+#pragma auto_inline off
 DinoUiBattleParentScanner::DinoUiBattleParentScanner(MMultiPlay *multiPlay, u32 *result)
     : MProcess(NULL), mMultiPlay(multiPlay), mResult(result) {
     mState = data_ov004_021740d0.StateStart_5C;
 }
+#pragma auto_inline reset
 
 extern const u32 data_0208ab74, data_0208ab78;
 
@@ -1694,10 +1701,12 @@ void DinoUiBattleParentScanner::State02165818() {
     }
 }
 
+#pragma auto_inline off
 DinoUiCannonParentScanner::DinoUiCannonParentScanner(MMultiPlay *multiPlay, u32 *result)
     : MProcess(NULL), mMultiPlay(multiPlay), mResult(result) {
     mState = data_ov004_021741d0.StateStart_7C;
 }
+#pragma auto_inline reset
 
 void DinoUiCannonParentScanner::OnConnectMessage(MMessage *msg) {
     if (msg->mId == 5) {
@@ -1781,17 +1790,23 @@ void DinoUiChildScannerBattleConnect::StateRescan() {
 
 // Template task instances the game emits in this file. (Instantiated here, after the code that uses them, so that it
 // calls them.)
+#pragma auto_inline off
+template void std::__vec_deleter<DinoPlayerProfile, std::allocator<DinoPlayerProfile> >::sub_push_back(
+    const DinoPlayerProfile &x, Metrowerks::int2type<true>);
+template void std::__vec_deleter<DinoBackupEntry, std::allocator<DinoBackupEntry> >::sub_push_back(
+    const DinoBackupEntry &x, Metrowerks::int2type<true>);
+#pragma auto_inline reset
 template class MCallTask0<DinoUiBattleParentScanner, MMessageObserver>;
 template MTask *MCreateCallTask(DinoUiBattleParentScanner *obj, void (MMessageObserver::*func)());
 
 // The file's static initialization (see dino_static_init.h).
 extern "C" u32 data_ov004_021744d0[];
-// NONMATCHING: register choice/scheduling of the pooled stores.
+// The first three are plain (non-volatile) stores, which lets the scheduler move the 0x7c store after the 144 load.
 static struct DinoUiWirelessCancelItemStaticInit {
     DinoUiWirelessCancelItemStaticInit() {
-        DINO_POOL_WORD(data_ov004_021742d0, 0x74) = 112;
-        DINO_POOL_WORD(data_ov004_02174150, 0x7c) = 112;
-        DINO_POOL_WORD(data_ov004_021742d0, 0x78) = 144;
+        DINO_POOL_NV(s32, data_ov004_021742d0, 0x74) = 112;
+        DINO_POOL_NV(s32, data_ov004_021742d0, 0x78) = 144;
+        DINO_POOL_NV(s32, data_ov004_02174150, 0x7c) = 112;
         DINO_POOL_WORD(data_ov004_021741d0, 0x0) = 176;
         DINO_POOL_WORD(data_ov004_021742d0, 0x4c) = 128;
         DINO_POOL_WORD(data_ov004_021742d0, 0x50) = 96;

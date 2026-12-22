@@ -16,6 +16,7 @@ public:
 
     void StateStart();
     void StateInit();
+    void StateTitle();
     void StateEnd();
     void StateWirelessBattle();
     void StateATM();
@@ -27,6 +28,7 @@ public:
     void StateShowLogo();
     void LoadLogo();
     void StateOpening();
+    void StateTitleIntro();
     void StateMenu();
     void StateToSaveSlot();
     void StateMenuChosen();

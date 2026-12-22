@@ -1,5 +1,7 @@
 // Palette memory.
 
+#pragma ipa file
+
 #include <algorithm>
 #include "m/pal.h"
 #include "m/looper.h"
@@ -133,7 +135,8 @@ void MPalAnime::AddFrame(const u16 *data) {
     frame.data = data;
     frame.owned = FALSE;
     frame.color = 0;
-    mFrames.push_back(frame);
+    const Frame &f = frame;
+    mFrames.push_back(f);
     mSteps = (mFrames.size() - 1) * 32 + 1;
 }
 
@@ -142,7 +145,8 @@ void MPalAnime::AddColor(u16 color) {
     frame.data = NULL;
     frame.owned = FALSE;
     frame.color = color;
-    mFrames.push_back(frame);
+    const Frame &f = frame;
+    mFrames.push_back(f);
     mSteps = (mFrames.size() - 1) * 32 + 1;
 }
 
@@ -160,9 +164,14 @@ void MPalAnime::AddBlend(const u16 *data, u16 color, int weight) {
     frame.data = dst;
     frame.owned = TRUE;
     frame.color = 0;
-    mFrames.push_back(frame);
-    for (u32 n = mColorCount; n != 0; n--) {
-        *dst++ = MBlendColor(*data++, color, weight);
+    const Frame &f = frame;
+    mFrames.push_back(f);
+    u32 n = mColorCount;
+    while (n != 0) {
+        *dst = MBlendColor(*data, color, weight);
+        data++;
+        n--;
+        dst++;
     }
     mSteps = (mFrames.size() - 1) * 32 + 1;
 }
@@ -191,20 +200,21 @@ void MPalAnime::Apply(int step) {
     u16 curColor = cur->color;
     u16 nextColor = next->color;
     u16 *dst = mColors;
+    u32 n;
     if (a != NULL && b != NULL) {
-        for (u32 n = mColorCount; n != 0; n--) {
+        for (n = mColorCount; n != 0; n--) {
             *dst++ = MBlendColor(*a++, *b++, w);
         }
     } else if (a != NULL && b == NULL) {
-        for (u32 n = mColorCount; n != 0; n--) {
+        for (n = mColorCount; n != 0; n--) {
             *dst++ = MBlendColor(*a++, nextColor, w);
         }
     } else if (a == NULL && b != NULL) {
-        for (u32 n = mColorCount; n != 0; n--) {
+        for (n = mColorCount; n != 0; n--) {
             *dst++ = MBlendColor(curColor, *b++, w);
         }
     } else {
-        u32 n = mColorCount;
+        n = mColorCount;
         if (n != 0) {
             u16 color = MBlendColor(curColor, nextColor, w);
             do {
@@ -219,30 +229,55 @@ void MPalAnime::Apply(int step) {
     }
 }
 
-// NONMATCHING: register allocation only (the game keeps freeSrc in r7 and spills the bank; ours the reverse).
-void MPalLoadTask::Transfer() {
-    u8 freeSrc = mUnk20;
-    int bank = (int)mExtPalette;
-    u32 size = mSize;
-    void *dest = mDest;
-    const void *src = mSrc;
-    if (bank == 0) {
-        MCopy(src, dest, size);
-    } else {
+// Maps a VRAM bank to the CPU (the LCDC) while it lives.
+class MVramBankMap {
+public:
+    MVramBankMap(int bank) : mBank(bank) {
         MVramCnt cnt;
         cnt.raw = 0;
         cnt.mst = 0;
         cnt.offset = 0;
         cnt.enable = TRUE;
-        MVramCnt old = gLcd->SetBankCnt(bank, cnt);
+        mOld = gLcd->SetBankCnt(mBank, cnt);
+    }
+    ~MVramBankMap() { gLcd->SetBankCnt(mBank, mOld); }
+
+    int mBank;
+    MVramCnt mOld;
+};
+
+static inline void MCopyMapped(int bank, const void *src, void *dest, u32 size) {
+    MVramBankMap map(bank);
+    MCopy(src, dest, size, TRUE);
+}
+
+void MPalLoadTask::Transfer() {
+    u8 freeSrc = mUnk20;
+    int bank = (int)mExtPalette;
+    const void *src;
+    void *dest;
+    u32 size;
+    size = mSize;
+    dest = mDest;
+    src = mSrc;
+    if (bank == 0) {
         MCopy(src, dest, size);
-        MI_WaitDma(M_DMA_NO);
-        gLcd->SetBankCnt(bank, old);
+    } else {
+        MCopyMapped(bank, src, dest, size);
     }
     if (freeSrc) {
         delete[] (u8 *)src;
     }
 }
 
+// (Made here so its callees go after it, at the end of the file, as the game emits them.)
+#pragma auto_inline off
+template void std::__vec_deleter<MPalAnime::Frame, std::allocator<MPalAnime::Frame> >::sub_push_back(
+    const MPalAnime::Frame &x, Metrowerks::int2type<true>);
+#pragma auto_inline reset
+
 MPalLoadTask::~MPalLoadTask() {
 }
+
+// (The reallocation helper's deleter destructor goes ahead of the helper's, as in the game.)
+template std::__vec_deleter<MPalAnime::Frame, std::allocator<MPalAnime::Frame> &>::~__vec_deleter();

@@ -61,7 +61,7 @@ public:
     void LoadFile(const char *path, void *unk84, u32 arg);
     void LoadByName(const char *name, BOOL alt, u32 variant);
     void LoadSoundNames(const char *dir);
-    void ParseScript(char *text, void *unk84, const char *dir, u32 arg, u32 arg2);
+    void ParseScript(char *text, void *unk84, const char *dir, const char *model, u32 shift);
     BOOL IsStopped();
     int GetFrameCount();
     int GetUnkB0();
@@ -101,12 +101,15 @@ public:
     int mEndFrame;                  // 0xB4
     int mFrame;                     // 0xB8
     const char *mPath;              // 0xBC
-    u8 unkC0[0x440 - 0xC0];
+    char mFields[16][50];           // 0xC0: the script line's comma-separated fields
+    u8 mFieldPresent[16];           // 0x3E0
+    fx32 mFieldValues[16];          // 0x3F0: the fields read as numbers
+    u8 mFieldNumeric[16];           // 0x430: whether they were numbers
     u8 mUnk440;                     // 0x440
     char mParentName[16];           // 0x441
     char mJointName[16];            // 0x451
     Dino3DLoadCsv *mUnk464;         // 0x464
-    u32 mUnk468;                    // 0x468
+    int mUnk468;                    // 0x468: (hashed into each object's unk100)
     std::list<Dino3DCommand> mCommands; // 0x46C
     OSMutex mPauseMutex;            // 0x478
     OSMutex mCommandMutex;          // 0x490

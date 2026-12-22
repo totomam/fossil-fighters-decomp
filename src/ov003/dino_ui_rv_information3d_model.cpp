@@ -3,6 +3,7 @@
 
 #pragma ipa file
 
+#include <typeinfo>
 #include "game/dino_ui_rv_information3d_model.h"
 #include "game/dino_ui_rv_information3d_model_rotate.h"
 #include "m/bg_new_task.h"
@@ -73,7 +74,7 @@ DinoUiRvInformation3DModel::DinoUiRvInformation3DModel() : MProcess(NULL) {
 extern "C" void G3X_Reset();
 #define DINO_TOUCH_BUTTON 0x1000   // the touch screen in MInput's buttons
 #define REG_G3_SWAP_BUFFERS (*(volatile u32 *) 0x04000540)
-extern "C" u32 data_ov003_021607e0[];           // the TU's pooled statics (+0x6C: the model's touch area)
+// The TU's pooled statics start at the model's typeinfo (+0x6C: the model's touch area).
 // The TU's pooled statics.
 extern "C" struct DinoRvInformation3DModelStatics {
     u32 unk00;
@@ -98,23 +99,26 @@ void DinoUiRvInformation3DModel::SetUnk84(u32 value) {
 }
 
 // Turns the model with drags on it (easing off after), and loads the model again when the creature changes.
-// NONMATCHING: register allocation around the touch checks (the game loads the buttons again for the release test).
+// (The drag and release tests share one input pointer; the release test reads the buttons again through it.)
 #pragma opt_common_subs off
 void DinoUiRvInformation3DModel::Idle() {
     if (!mTasks->IsEmpty()) {
         if (gCurrentDisplay == gLcd->GetBottomDisplay() && (mInput->GetPressed() & DINO_TOUCH_BUTTON) &&
-            DINO_POOL(MRect, data_ov003_021607e0, 0x6C).Contains(mInput->GetTouchPos())) {
+            DINO_POOL(MRect, *(u32 *)&typeid(DinoUiRvInformation3DModel), 0x6C).Contains(mInput->GetTouchPos())) {
             mTouch = mInput->GetTouchPos();
             mDragging = TRUE;
             mUnkA8 = mUnkAC = 0;
-        } else if ((mInput->mButtons & DINO_TOUCH_BUTTON) && mDragging) {
-            MPoint touch = mInput->GetTouchPos();
-            mUnkA8 += (touch.x - mTouch.x) << FX32_SHIFT;
-            mUnkAC += (touch.y - mTouch.y) << FX32_SHIFT;
-            mTouch.x = touch.x;
-            mTouch.y = touch.y;
-        } else if (mInput->mPrevButtons & (mInput->mButtons ^ mInput->mPrevButtons) & DINO_TOUCH_BUTTON) {
-            mDragging = FALSE;
+        } else {
+            MInput *input = mInput;
+            if ((input->mButtons & DINO_TOUCH_BUTTON) && mDragging) {
+                MPoint touch = mInput->GetTouchPos();
+                mUnkA8 += (touch.x - mTouch.x) << FX32_SHIFT;
+                mUnkAC += (touch.y - mTouch.y) << FX32_SHIFT;
+                mTouch.x = touch.x;
+                mTouch.y = touch.y;
+            } else if (input->mPrevButtons & (input->mButtons ^ input->mPrevButtons) & DINO_TOUCH_BUTTON) {
+                mDragging = FALSE;
+            }
         }
         mUnkA8 = std::min(std::max(mUnkA8, data_ov003_02160660.minTurnY), data_ov003_02160660.maxTurnY);
         mUnkA8 = mUnkA8 * 4 / 5;
@@ -136,8 +140,9 @@ void DinoUiRvInformation3DModel::Idle() {
         rotate->mRotY = mUnk90;
         rotate->mRotX = mUnk94;
     }
-    if (mUnk84 != mUnk80) {
-        mUnk80 = mUnk84;
+    u32 next = mUnk84;
+    if (mUnk80 != next) {
+        mUnk80 = next;
         GetSerial()->AddTail(MTaskSetMakeEmptyTask::Create(mTasks));
         if (mUnk80 != 0) {
             VecFx32 pos;
@@ -240,14 +245,14 @@ void DinoUiRvInformation::func_02156800() {
             mViews104[i] = new MIndicator(
                 new MObjCanvas(gCurrentDisplay, MPoint(0x80, 0x20), gDinoResource->GetUnkTable(), TRUE), font, 0);
             mPictureTasks->AddTail(mViews104[i]);
-            mViews104[i]->SetPosition(data_ov003_0216085c[i] + DINO_POOL(MPoint, data_ov003_02160760, 0xC));
+            mViews104[i]->SetPosition(data_ov003_0216085c[i] + DINO_POOL(MPoint, data_ov003_02160660, 0x10c));
             mViews104[i]->SetPriority(3);
             mViews104[i]->Hide();
             mViews118[i] = new MConsole(
                 new MObjCanvas(gCurrentDisplay, MPoint(0x80, 0x20), gDinoResource->GetUnkTable(), TRUE), font,
                 MPoint(0, 3), 0);
             mViews118[i]->SetUnk44(6);
-            mViews118[i]->SetPosition(data_ov003_0216085c[i] + DINO_POOL(MPoint, data_ov003_02160760, 0x4));
+            mViews118[i]->SetPosition(data_ov003_0216085c[i] + DINO_POOL(MPoint, data_ov003_02160660, 0x104));
             mViews118[i]->SetPriority(3);
             mViews118[i]->Hide();
             mPictureTasks->AddTail(mViews118[i]);
@@ -378,7 +383,7 @@ struct DinoCreatureStats {
     int hp;         // 0x00
     int stats[5];   // 0x04
 };
-extern "C" DinoCreatureStats func_02030f38(const DinoCreatureStatsInput *info, BOOL fixed, fx32 fraction);
+extern "C" DinoCreatureStats func_02030f38(const DinoCreatureStatsInput *info, BOOL fixed, MFx32 fraction);
 extern "C" const char data_ov003_02160c38[];
 
 void DinoUiRvInformation::ShowStatusPage() {
@@ -407,7 +412,7 @@ void DinoUiRvInformation::ShowStatusPage() {
             info.bonus[i] = body->parts[i].unk12;
             info.levels[i] = body->parts[i].level;
         }
-        DinoCreatureStats stats = func_02030f38(&info, mUnk1B1, mUnk1B4.v);
+        DinoCreatureStats stats = func_02030f38(&info, mUnk1B1, mUnk1B4);
         mNumbersBC[0]->SetValue((u16)stats.hp);
         mNumbersBC[1]->SetValue((u16)GetCreatureLevel(*(const DinoCreatureState *)&mInfo));
         mNumbersBC[2]->SetValue((u16)stats.stats[0]);
@@ -438,7 +443,7 @@ BOOL DinoUiRvAttackFlag(u32 id);
 static inline u32 DinoCountLevelledParts(const DinoCreatureBody *body) {
     u32 n = 0;
     for (u32 j = 0; j < 4; j++) {
-        if (body->parts[j].level != 0) {
+        if (0 != body->parts[j].level) {
             n++;
         }
     }
@@ -463,36 +468,38 @@ void DinoUiRvInformation::ShowAttackPage() {
         }
         return;
     }
+    u32 specialAttack;
     const DinoCreatureDef *def = gDinoResource->GetCreatureDef(mInfo.state.index);
     const DinoCreatureBody *body = (const DinoCreatureBody *)&mInfo.unk00[1];
     u32 count = 0;
     for (u32 i = 0; i < def->attackCount; i++) {
         if (((const u32 *)((const u8 *)def + def->attackLevels))[i] <= DinoCountLevelledParts(body)) {
-            count++;
+            ++count;
         }
     }
     BOOL special = FALSE;
-    u32 specialAttack = def->specialAttack;
-    if ((mUnk1AC == 0 && gDinoBackup->GetSystemFlag(0x28)) || mUnk1AC == 1 || mUnk1AC == 3) {
-        if (specialAttack != 0 && def->specialAttackLevel <= DinoCountLevelledParts(body)) {
+    specialAttack = def->specialAttack;
+    if ((0 == mUnk1AC && gDinoBackup->GetSystemFlag(0x28)) || mUnk1AC == 1 || mUnk1AC == 3) {
+        if (0 != specialAttack && def->specialAttackLevel <= DinoCountLevelledParts(body)) {
             count++;
-            special = TRUE;
+                special = TRUE;
         }
     }
     for (int row = 0; row < 3; row++) {
-        u32 n = (mPage - 1) * 3 + row;
+        s32 n = (mPage - 1) * 3 + row;
         if (n < count) {
             mViewsF0[row]->Show();
             mViews104[row]->Show();
             mViews118[row]->Show();
             mNumbers12C[row]->Show();
             mNumbers140[row]->Show();
-            u32 attack;
+            int attack;
             if (special && n == count - 1) {
                 attack = specialAttack;
             } else {
+                s32 attacks;
                 attack = 0;
-                u32 attacks = def->attackCount;
+                attacks = def->attackCount;
                 for (u32 i = 0; i < attacks; i++) {
                     if (((const u32 *)((const u8 *)def + def->attackLevels))[i] <= DinoCountLevelledParts(body)) {
                         if (n-- == 0) {
@@ -520,7 +527,7 @@ void DinoUiRvInformation::ShowAttackPage() {
                     info.bonus[i] = parts->parts[i].unk12;
                     info.levels[i] = parts->parts[i].level;
                 }
-                DinoCreatureStats stats = func_02030f38(&info, FALSE, 0);
+                DinoCreatureStats stats = func_02030f38(&info, FALSE, MFx32::FromRaw(0));
                 mNumbers12C[row]->SetValue((u16)(power + stats.stats[0]));
             } else {
                 mNumbers12C[row]->SetValue(0xFFFF);
@@ -746,8 +753,9 @@ extern "C" const char data_ov003_02160bfc[];    // the name font
 extern "C" const char *const data_ov003_02160894[]; // the pictures, by page
 
 // Sets up the information panel: the name and its plate, the pictures (ten with the extra page) and the 3D model.
-// NONMATCHING (96.5%): the game loads gCurrentDisplay for the two canvases after copying their size (also with an
-// MObjCanvas(size, palette, fromEnd) on the current display); ours loads it first.
+// (Without common-subexpression elimination: the game loads gCurrentDisplay for the two canvases after copying their
+// size.)
+#pragma opt_common_subs off
 DinoUiRvInformation::DinoUiRvInformation(u8 hasTenPictures)
     : MProcess(gLcd->mMain), mUnk164(NULL), mPage(0), mHasTenPictures(hasTenPictures), mUnk195(0), mUnk198(0),
       mUnk1AC(0), mUnk1B0(1), mUnk1B1(0), mUnk1B4(1) {
@@ -803,6 +811,7 @@ DinoUiRvInformation::DinoUiRvInformation(u8 hasTenPictures)
     func_02156800();
     gCurrentDisplay = gLcd->mSub;
 }
+#pragma opt_common_subs reset
 
 #pragma auto_inline off
 
@@ -826,10 +835,10 @@ BOOL DinoUiRvAttackFlag(u32 id) {
     return FALSE;
 }
 
-extern "C" void func_ov003_02156eac(DinoUiRvInformation3DModel *model, MFx32 angle) {
+extern "C" void func_ov003_02156eac(DinoUiRvInformation *info, MFx32 angle) {
     BOOL out = angle < MFx32(0) || MFx32(100) <= angle;
     if (!out) {
-        model->mAngle = angle;
+        info->mUnk1B4 = angle;
     }
 }
 
@@ -854,103 +863,99 @@ void DinoUiRvInformation3DModelRotate::Execute() {
 }
 
 // The file's static initialization (see dino_static_init.h).
-extern "C" u32 data_ov003_021606e0[];
 extern "C" u32 data_ov003_02160760[];
-extern "C" u32 data_ov003_02160860[];
-extern "C" u32 data_ov003_021608e0[];
-extern "C" u32 data_ov003_021607e0[];
-// NONMATCHING: several stores of reused constants are scheduled one instruction later.
+// (One pool: the words past its first 0x80 bytes go through the same anchor, so the stores schedule as the game's.)
 static struct DinoUiRvInformation3dModelStaticInit {
     DinoUiRvInformation3dModelStaticInit() {
-        DINO_POOL_WORD(data_ov003_021606e0, 0x1c) = 128;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x20) = 176;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x5c) = 8;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x60) = 150;
-        DINO_POOL_WORD(data_ov003_02160760, 0x3c) = 64;
-        DINO_POOL_WORD(data_ov003_02160760, 0x40) = 112;
+        DINO_POOL_WORD(data_ov003_02160660, 0x9c) = 128;
+        DINO_POOL_WORD(data_ov003_02160660, 0xa0) = 176;
+        DINO_POOL_WORD(data_ov003_02160660, 0xdc) = 8;
+        DINO_POOL_WORD(data_ov003_02160660, 0xe0) = 150;
+        DINO_POOL_WORD(data_ov003_02160660, 0x13c) = 64;
+        DINO_POOL_WORD(data_ov003_02160660, 0x140) = 112;
         DINO_POOL_WORD(data_ov003_02160660, 0x2c) = 33;
         DINO_POOL_WORD(data_ov003_02160660, 0x30) = 48;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x14) = 96;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x18) = 48;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x34) = 33;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x38) = 64;
-        DINO_POOL_WORD(data_ov003_02160760, 0x2c) = 81;
-        DINO_POOL_WORD(data_ov003_02160760, 0x30) = 64;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x64) = 33;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x68) = 82;
-        DINO_POOL_WORD(data_ov003_021606e0, 0xc) = 81;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x10) = 82;
-        DINO_POOL_WORD(data_ov003_02160860, 0x5c) = 33;
-        DINO_POOL_WORD(data_ov003_02160860, 0x60) = 48;
-        DINO_POOL_WORD(data_ov003_02160860, 0x64) = 96;
-        DINO_POOL_WORD(data_ov003_02160860, 0x68) = 48;
-        DINO_POOL_WORD(data_ov003_02160860, 0x6c) = 33;
-        DINO_POOL_WORD(data_ov003_02160860, 0x70) = 64;
-        DINO_POOL_WORD(data_ov003_02160860, 0x74) = 81;
-        DINO_POOL_WORD(data_ov003_02160860, 0x78) = 64;
-        DINO_POOL_WORD(data_ov003_02160860, 0x7c) = 33;
-        DINO_POOL_WORD(data_ov003_021608e0, 0x0) = 82;
-        DINO_POOL_WORD(data_ov003_021608e0, 0x4) = 81;
-        DINO_POOL_WORD(data_ov003_021608e0, 0x8) = 82;
-        DINO_POOL_WORD(data_ov003_02160760, 0x1c) = 128;
-        DINO_POOL_WORD(data_ov003_02160760, 0x20) = 56;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x24) = 128;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x28) = 104;
+        DINO_POOL_WORD(data_ov003_02160660, 0x94) = 96;
+        DINO_POOL_WORD(data_ov003_02160660, 0x98) = 48;
+        DINO_POOL_WORD(data_ov003_02160660, 0xb4) = 33;
+        DINO_POOL_WORD(data_ov003_02160660, 0xb8) = 64;
+        DINO_POOL_WORD(data_ov003_02160660, 0x12c) = 81;
+        DINO_POOL_WORD(data_ov003_02160660, 0x130) = 64;
+        DINO_POOL_WORD(data_ov003_02160660, 0xe4) = 33;
+        DINO_POOL_WORD(data_ov003_02160660, 0xe8) = 82;
+        DINO_POOL_WORD(data_ov003_02160660, 0x8c) = 81;
+        DINO_POOL_WORD(data_ov003_02160660, 0x90) = 82;
+        DINO_POOL_WORD(data_ov003_02160660, 0x25c) = 33;
+        DINO_POOL_WORD(data_ov003_02160660, 0x260) = 48;
+        DINO_POOL_WORD(data_ov003_02160660, 0x264) = 96;
+        DINO_POOL_WORD(data_ov003_02160660, 0x268) = 48;
+        DINO_POOL_WORD(data_ov003_02160660, 0x26c) = 33;
+        DINO_POOL_WORD(data_ov003_02160660, 0x270) = 64;
+        DINO_POOL_WORD(data_ov003_02160660, 0x274) = 81;
+        DINO_POOL_WORD(data_ov003_02160660, 0x278) = 64;
+        DINO_POOL_WORD(data_ov003_02160660, 0x27c) = 33;
+        DINO_POOL_WORD(data_ov003_02160660, 0x280) = 82;
+        DINO_POOL_WORD(data_ov003_02160660, 0x284) = 81;
+        DINO_POOL_WORD(data_ov003_02160660, 0x288) = 82;
+        DINO_POOL_WORD(data_ov003_02160660, 0x11c) = 128;
+        DINO_POOL_WORD(data_ov003_02160660, 0x120) = 56;
+        DINO_POOL_WORD(data_ov003_02160660, 0xa4) = 128;
+        DINO_POOL_WORD(data_ov003_02160660, 0xa8) = 104;
         DINO_POOL_WORD(data_ov003_02160660, 0x24) = 128;
         DINO_POOL_WORD(data_ov003_02160660, 0x28) = 152;
-        DINO_POOL_WORD(data_ov003_021607e0, 0x7c) = 128;
-        DINO_POOL_WORD(data_ov003_02160860, 0x0) = 56;
-        DINO_POOL_WORD(data_ov003_02160860, 0x4) = 128;
-        DINO_POOL_WORD(data_ov003_02160860, 0x8) = 104;
-        DINO_POOL_WORD(data_ov003_02160860, 0xc) = 128;
-        DINO_POOL_WORD(data_ov003_02160860, 0x10) = 152;
-        DINO_POOL_WORD(data_ov003_02160760, 0xc) = -119;
-        DINO_POOL_WORD(data_ov003_02160760, 0x10) = -16;
-        DINO_POOL_WORD(data_ov003_02160760, 0x4) = 3;
-        DINO_POOL_WORD(data_ov003_02160760, 0x8) = -15;
+        DINO_POOL_WORD(*(u32 *)&typeid(DinoUiRvInformation3DModel), 0x7c) = 128;
+        DINO_POOL_WORD(data_ov003_02160660, 0x200) = 56;
+        DINO_POOL_WORD(data_ov003_02160660, 0x204) = 128;
+        DINO_POOL_WORD(data_ov003_02160660, 0x208) = 104;
+        DINO_POOL_WORD(data_ov003_02160660, 0x20c) = 128;
+        DINO_POOL_WORD(data_ov003_02160660, 0x210) = 152;
+        DINO_POOL_WORD(data_ov003_02160660, 0x10c) = -119;
+        DINO_POOL_WORD(data_ov003_02160660, 0x110) = -16;
+        DINO_POOL_WORD(data_ov003_02160660, 0x104) = 3;
+        DINO_POOL_WORD(data_ov003_02160660, 0x108) = -15;
         DINO_POOL_WORD(data_ov003_02160660, 0x6c) = -80;
         DINO_POOL_WORD(data_ov003_02160660, 0x70) = 0;
         DINO_POOL_WORD(data_ov003_02160660, 0x64) = -42;
         DINO_POOL_WORD(data_ov003_02160660, 0x68) = 0;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x7c) = 73;
-        DINO_POOL_WORD(data_ov003_02160760, 0x0) = 160;
+        DINO_POOL_WORD(data_ov003_02160660, 0xfc) = 73;
+        DINO_POOL_WORD(data_ov003_02160660, 0x100) = 160;
         DINO_POOL_WORD(data_ov003_02160660, 0x4c) = 123;
         DINO_POOL_WORD(data_ov003_02160660, 0x50) = 160;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x74) = 173;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x78) = 160;
+        DINO_POOL_WORD(data_ov003_02160660, 0xf4) = 173;
+        DINO_POOL_WORD(data_ov003_02160660, 0xf8) = 160;
         DINO_POOL_WORD(data_ov003_02160660, 0x54) = 223;
         DINO_POOL_WORD(data_ov003_02160660, 0x58) = 160;
-        DINO_POOL_WORD(data_ov003_02160860, 0x14) = 73;
-        DINO_POOL_WORD(data_ov003_02160860, 0x18) = 160;
-        DINO_POOL_WORD(data_ov003_02160860, 0x1c) = 123;
-        DINO_POOL_WORD(data_ov003_02160860, 0x20) = 160;
-        DINO_POOL_WORD(data_ov003_02160860, 0x24) = 173;
-        DINO_POOL_WORD(data_ov003_02160860, 0x28) = 160;
-        DINO_POOL_WORD(data_ov003_02160860, 0x2c) = 223;
-        DINO_POOL_WORD(data_ov003_02160860, 0x30) = 160;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x44) = 38;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x48) = 48;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x2c) = 98;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x30) = 48;
+        DINO_POOL_WORD(data_ov003_02160660, 0x214) = 73;
+        DINO_POOL_WORD(data_ov003_02160660, 0x218) = 160;
+        DINO_POOL_WORD(data_ov003_02160660, 0x21c) = 123;
+        DINO_POOL_WORD(data_ov003_02160660, 0x220) = 160;
+        DINO_POOL_WORD(data_ov003_02160660, 0x224) = 173;
+        DINO_POOL_WORD(data_ov003_02160660, 0x228) = 160;
+        DINO_POOL_WORD(data_ov003_02160660, 0x22c) = 223;
+        DINO_POOL_WORD(data_ov003_02160660, 0x230) = 160;
+        DINO_POOL_WORD(data_ov003_02160660, 0xc4) = 38;
+        DINO_POOL_WORD(data_ov003_02160660, 0xc8) = 48;
+        DINO_POOL_WORD(data_ov003_02160660, 0xac) = 98;
+        DINO_POOL_WORD(data_ov003_02160660, 0xb0) = 48;
         DINO_POOL_WORD(data_ov003_02160660, 0x5c) = 158;
         DINO_POOL_WORD(data_ov003_02160660, 0x60) = 48;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x3c) = 218;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x40) = 48;
+        DINO_POOL_WORD(data_ov003_02160660, 0xbc) = 218;
+        DINO_POOL_WORD(data_ov003_02160660, 0xc0) = 48;
         DINO_POOL_WORD(data_ov003_02160660, 0x34) = 45;
         DINO_POOL_WORD(data_ov003_02160660, 0x38) = 6;
         DINO_POOL_WORD(data_ov003_02160660, 0x44) = 128;
         DINO_POOL_WORD(data_ov003_02160660, 0x48) = 96;
         DINO_POOL_WORD(data_ov003_02160660, 0x1c) = 90;
         DINO_POOL_WORD(data_ov003_02160660, 0x20) = 5;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x4c) = 8;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x50) = 35;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x54) = 8;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x58) = 102;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x6c) = 60;
-        DINO_POOL_WORD(data_ov003_021606e0, 0x70) = 146;
-        DINO_POOL_WORD(data_ov003_021607e0, 0x6c) = 157;
-        DINO_POOL_WORD(data_ov003_021607e0, 0x70) = 31;
-        DINO_POOL_WORD(data_ov003_021607e0, 0x74) = 256;
-        DINO_POOL_WORD(data_ov003_021607e0, 0x78) = 100;
+        DINO_POOL_WORD(data_ov003_02160660, 0xcc) = 8;
+        DINO_POOL_WORD(data_ov003_02160660, 0xd0) = 35;
+        DINO_POOL_WORD(data_ov003_02160660, 0xd4) = 8;
+        DINO_POOL_WORD(data_ov003_02160660, 0xd8) = 102;
+        DINO_POOL_WORD(data_ov003_02160660, 0xec) = 60;
+        DINO_POOL_WORD(data_ov003_02160660, 0xf0) = 146;
+        DINO_POOL_WORD(*(u32 *)&typeid(DinoUiRvInformation3DModel), 0x6c) = 157;
+        DINO_POOL_WORD(*(u32 *)&typeid(DinoUiRvInformation3DModel), 0x70) = 31;
+        DINO_POOL_WORD(*(u32 *)&typeid(DinoUiRvInformation3DModel), 0x74) = 256;
+        DINO_POOL_WORD(*(u32 *)&typeid(DinoUiRvInformation3DModel), 0x78) = 100;
     }
 } sDinoUiRvInformation3dModelStaticInit;

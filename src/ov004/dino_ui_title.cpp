@@ -23,6 +23,13 @@
 #include "game/dino_ui_title.h"
 #include "game/dino_ui_title_skip.h"
 #include "game/dino_ui_opening_cloud.h"
+#include "game/dino_gradation_bg.h"
+#include "m/affine_screen.h"
+#include "m/ext_affine.h"
+#include "m/3d_scene.h"
+#include "m/3d.h"
+#include "m/blend.h"
+#include "m/obj.h"
 #include "game/dino_ui_opening_chara.h"
 #include "game/dino_ui_title_menu_game_item.h"
 #include "m/bg.h"
@@ -143,12 +150,15 @@ void DinoUiOpeningCloud::Idle() {
 // The TU's pooled pointer-to-member constants (see menu.cpp). The game's pool is one block; dsd splits it every 0x80
 // bytes (data_ov004_02172ff8, data_ov004_02173078), and tools/anon_names.py maps the offsets back.
 extern "C" struct {
-    u8 unk00[0x8];
+    u8 unk00[0x4];
+    const char *mLaterCharaPath; // 0x04: the opening's second character, later in the game
     const char *mScreenPaths[3]; // 0x08: the screens before the opening
     const char *mTouchPath; // 0x14: the title menu's "touch" prompt
-    u8 unk18[0x24 - 0x18];
+    const char *mMidCharaPath; // 0x18: the opening's second character, mid-game
+    const char *mCharaPath; // 0x1c: the opening's first character
+    const char *mOpeningLogoPath; // 0x20
     const char *mLogoPath; // 0x24
-    u8 unk28[0x2C - 0x28];
+    const char *mCloudPath; // 0x28
     void (DinoUiTitle::*StateMenu_2C)(); // 0x2c
     u8 unk34[0x3C - 0x34];
     void (DinoUiTitle::*func_0215ee60_3C)(); // 0x3c
@@ -157,7 +167,7 @@ extern "C" struct {
     void (DinoUiTitle::*StateToSaveSlot_54)(); // 0x54
     void (DinoUiTitle::*LoadBackup_5C)(); // 0x5c
     u8 unk64[0x6C - 0x64];
-    void (DinoUiTitle::*func_0215d818_6C)(); // 0x6c
+    void (DinoUiTitle::*StateTitle_6C)(); // 0x6c
     void (DinoUiTitle::*StateOpening_74)(); // 0x74
     void (DinoUiTitle::*StateSaveSlot_7C)(); // 0x7c
     void (DinoUiTitle::*StateTopMenuEnd_84)(); // 0x84
@@ -165,21 +175,23 @@ extern "C" struct {
     void (DinoUiTitle::*LoadLogo_94)(); // 0x94
     void (DinoUiTitle::*StatePrepareBackup_9C)(); // 0x9c
     void (DinoUiTitle::*StateWarning_A4)(); // 0xa4
-    void (DinoUiTitle::*func_0215e03c_AC)(); // 0xac
+    void (DinoUiTitle::*StateTitleIntro_AC)(); // 0xac
     void (DinoUiTitle::*Start_B4)(); // 0xb4
     u8 unkBC[0xC4 - 0xBC];
-    void (DinoUiTitle::*func_0215d818_C4)(); // 0xc4
-    u8 unkCC[0xE4 - 0xCC];
+    void (DinoUiTitle::*StateTitle_C4)(); // 0xc4
+    void (DinoUiTitle::*StateMenu_CC)(); // 0xcc
+    u8 unkD4[0xDC - 0xD4];
+    void (DinoUiTitle::*StatePrepareBackup_DC)(); // 0xdc
     void (DinoUiTitle::*StateAdvice2_E4)(); // 0xe4
-    void (DinoUiTitle::*func_0215e03c_EC)(); // 0xec
+    void (DinoUiTitle::*StateTitleIntro_EC)(); // 0xec
     void (DinoUiTitle::*func_0215f5ac_F4)(); // 0xf4
     u8 unkFC[0x114 - 0xFC];
     void (DinoUiOpening::*OpeningStart_114)(); // 0x114
-    u8 unk11C[0x124 - 0x11C];
-    void (DinoUiTitle::*func_0215e03c_124)(); // 0x124
+    void (DinoUiOpening::*StateWaitScene_11C)(); // 0x11c
+    void (DinoUiTitle::*StateTitleIntro_124)(); // 0x124
     void (DinoUiTitle::*func_0215f420_12C)(); // 0x12c
     void (DinoUiTitle::*StateInit_134)(); // 0x134
-    void (DinoUiTitle::*func_0215d818_13C)(); // 0x13c
+    void (DinoUiTitle::*StateTitle_13C)(); // 0x13c
     void (DinoUiTitle::*StateMenuChosen_144)(); // 0x144
     void (DinoUiTitle::*StateWarning_14C)(); // 0x14c
     void (MBg::*SetMode_154)(bg_mode); // 0x154
@@ -187,6 +199,107 @@ extern "C" struct {
     void (DinoUiTitle::*StateSaveSlotEnd_164)(); // 0x164
     void (DinoUiTitle::*StateTopMenu_16C)(); // 0x16c
 } data_ov004_02172f78;
+
+extern MTextPicture *data_ov004_02177284; // the bottom screen's backdrop (kept for the menus' cross-fades)
+extern "C" const char data_ov004_0217354c[], data_ov004_0217355c[], data_ov004_02173570[];
+
+// (Through an inline: the blend is read before its argument's virtual call, as in the game.)
+static inline MBlend *DinoBlendOf(MDisplay *display) {
+    return display->mBlend;
+}
+
+inline DinoUiOpeningCloud::DinoUiOpeningCloud(MDisplay *display) : MProcess(display) {
+    mCloud = new MTextPicture(display, data_ov004_02172f78.mCloudPath, TRUE, false);
+    mCloud->SetPriority(3);
+    mCloud->Show();
+    mParallel.AddTail(mCloud);
+    display->mBlend->SetMode(1);
+    display->mBlend->SetAlpha(16, 16);
+    DinoBlendOf(display)->SetTarget1(mCloud->GetPlaneMask());
+    display->mBlend->SetTarget2(0x3F);
+    if (display == gLcd->GetBottomDisplay()) {
+        mSerial.AddTail(mCloud->CreateCoordAnime(MPoint(-256, 0), MPoint(0, 0), 300, 0));
+    }
+}
+
+extern "C" void _ZNSt13__vec_deleterImSaImEE19reallocate_copy_altEm(void *vector, size_t n);
+
+// (vector::reserve, through the u32 vector's out-of-line reallocating copy the game calls here.)
+static inline void DinoReserveScenes(std::vector<void *> &scenes, size_t n) {
+    if (n > scenes.capacity()) {
+        _ZNSt13__vec_deleterImSaImEE19reallocate_copy_altEm(&scenes, n);
+    }
+}
+
+// The opening's start: the scenes in a shuffled order, the gradations, the clouds, the logo and the characters (the
+// second depends on how far the save has got), the 3D scene and a fade in from white, then the logo slides down.
+void DinoUiOpening::OpeningStart() {
+    if (gDinoBackup == NULL) {
+        return;
+    }
+    mSerial.SetUseMutex(TRUE);
+    mParallel.SetUseMutex(TRUE);
+    DinoSoundLoadScene(1);
+    DinoSoundPlayBgm(0x76, 0);
+    const DinoOpeningDefs *defs = (const DinoOpeningDefs *)gDinoResource->GetExcavate80();
+    mSceneCount = defs->sceneCount;
+    mSceneFrames = defs->sceneFrames;
+    DinoReserveScenes(mUnkA8, defs->count);
+    for (u32 i = 0; i < defs->count; i++) {
+        void *scene = (void *)((const u32 *)((const u8 *)defs + defs->scenesOffset))[i];
+        mUnkA8.push_back(scene);
+    }
+    mScene = 0;
+    for (u32 i = 0; i < mUnkA8.size() - 1; i++) {
+        u32 j = i + gDinoResource->GetRandom()->Next(mUnkA8.size() - i);
+        std::swap(mUnkA8[i], mUnkA8[j]);
+    }
+    mSkipped = FALSE;
+    mShowTasks = new MSerialTaskSet();
+    mParallel.AddTail(mShowTasks);
+    mTopGradation = new DinoGradationBg(gLcd->GetTopDisplay());
+    mBottomGradation = new DinoGradationBg(gLcd->GetBottomDisplay());
+    mTopGradation->SetGradation(7, 0x4E, 0xFF, 0x59, 0x92, 0xFD);
+    mBottomGradation->SetGradation(0x5A, 0x92, 0xFD, 0xB3, 0xDB, 0xFB);
+    mParallel.AddTail(mTopGradation, mBottomGradation);
+    DinoUiOpeningCloud *bottomCloud = new DinoUiOpeningCloud(gLcd->GetBottomDisplay());
+    mParallel.AddTail(new DinoUiOpeningCloud(gLcd->GetTopDisplay()), bottomCloud);
+    mOam = new MSmartOam(0x3C, 0, TRUE);
+    mOam->SetUnk1C(7);
+    MMotion *logo = new MMotion(data_ov004_02172f78.mOpeningLogoPath, mOam, 0, 1);
+    logo->Play(1, 0);
+    logo->Show();
+    logo->SetPosition(0x80, 0x60);
+    logo->SetPriority(0);
+    mParallel.AddTail(logo);
+    DinoSaveSummary summary;
+    gDinoBackup->GetSummary(gDinoBackup->GetSlot(), &summary);
+    mParallel.AddTail(mChara1 = new DinoUiOpeningChara(mOam, data_ov004_02172f78.mCharaPath, MPoint(0xC5, 0x90)));
+    if (summary.valid && summary.flag19 && summary.flag1a) {
+        mParallel.AddTail(mChara2 = new DinoUiOpeningChara(mOam, data_ov004_02172f78.mMidCharaPath, MPoint(0xEA, 0x90)));
+    } else if (summary.valid && summary.flag19 && summary.flag1b) {
+        mParallel.AddTail(mChara2 =
+                              new DinoUiOpeningChara(mOam, data_ov004_02172f78.mLaterCharaPath, MPoint(0xEA, 0x90)));
+    } else {
+        mChara2 = NULL;
+    }
+    mParallel.AddTail(mOam);
+    MSmartOam *oam = mOam;
+    oam->mOffset.x = 0;
+    oam->mOffset.y = -0x50;
+    mLoadTasks = new MParallelTaskSet();
+    mUnk8C = new M3DScene();
+    ((M3DScene *)mUnk8C)->mUnk14 = 1;
+    ((M3DScene *)mUnk8C)->mUnk18 = 0x12C000;
+    ((M3DScene *)mUnk8C)->mM3d->mBgCntBits.priority = 2;
+    mParallel.AddTail(mLoadTasks, (M3DScene *)mUnk8C);
+    mSerial.AddTail((new MParallelTaskSet(TRUE))
+                        ->Add(gLcd->GetTopDisplay()->mBright->CreateFadeInFromWhite(60, 0))
+                        ->Add(gLcd->GetBottomDisplay()->mBright->CreateFadeInFromWhite(60, 0)));
+    mShowTasks->AddTail(new MTimer(60), mOam->CreateOffsetAnime(MPoint(0, -0x50), MPoint(0, 0), 120, -2),
+                        new MTimer(30));
+    mState = data_ov004_02172f78.StateWaitScene_11C;
+}
 
 inline DinoUiOpening::DinoUiOpening(MInput *input) : MProcess(NULL), mInput(input) {
     mState = data_ov004_02172f78.OpeningStart_114;
@@ -353,7 +466,96 @@ void DinoUiTitle::LoadLogo() {
 
 void DinoUiTitle::StateOpening() {
     mSerial.AddTail(new DinoUiOpening(mInput));
-    mState = data_ov004_02172f78.func_0215e03c_AC;
+    mState = data_ov004_02172f78.StateTitleIntro_AC;
+}
+
+extern const u32 data_0208ad04;
+
+static inline MTaskSet *TitleSerial(DinoUiTitle *title) {
+    return &title->mSerial;
+}
+
+// After the opening: the title screen as in StateTitle, then the title zooms in out of a cross-fade, shakes for a
+// moment, the logo plays and the title menu scrolls in. A failed backup load says so.
+void DinoUiTitle::StateTitleIntro() {
+    DinoSoundLoadScene(1);
+    DinoSoundPlayBgm(0x77, 0);
+    gLcd->mMain->ResetHooks();
+    gLcd->mMain->Setup(5, 3, 4, 1, 0, 0);
+    gLcd->mMain->mBg->SetBg0Reserved(0);
+    gLcd->mMain->mBg->SetMode(3);
+    gLcd->mSub->mBg->SetMode(3);
+    gLcd->VSyncNow();
+    mParallel.AddTail(new DinoUiOpeningCloud(gLcd->GetTopDisplay()));
+    MTextPicture *backdrop = data_ov004_02177284 =
+        new MTextPicture(gLcd->GetBottomDisplay(), data_ov004_0217354c, TRUE, false);
+    backdrop->SetPosition(-32, -32);
+    backdrop->SetPriority(3);
+    backdrop->Show();
+    mParallel.AddTail(backdrop);
+    MTextPicture *topBackdrop = new MTextPicture(gLcd->GetTopDisplay(), data_ov004_0217355c, TRUE, false);
+    topBackdrop->SetPosition(-32, -32);
+    topBackdrop->SetPriority(2);
+    topBackdrop->Show();
+    mParallel.AddTail(topBackdrop);
+    DinoGradationBg *gradation = new DinoGradationBg(gLcd->GetTopDisplay());
+    gradation->SetGradation(7, 0x4E, 0xFF, 0x59, 0x92, 0xFD);
+    mParallel.AddTail(gradation);
+    mUnk8C = new MExtAffinePicture(data_ov004_02173570, TRUE, false);
+    ((MExtAffinePicture *)mUnk8C)->GetScreen()->SetCenter(0x80, 0x32);
+    ((MExtAffinePicture *)mUnk8C)->SetPosition(0, 0x20);
+    mParallel.AddTail(mUnk8C);
+    mUnk90 = new MExtAffinePicture(gLcd->GetTopDisplay(), data_ov004_02173570, TRUE, false);
+    mUnk90->SetPosition(0, 0xC0);
+    mUnk90->Show();
+    mParallel.AddTail(mUnk90);
+    mOam = new MSmartOam(10, 0, TRUE);
+    mLogo = new MMotion(data_ov004_02172f78.mLogoPath, mOam, 0, 1);
+    mLogo->SetPriority(1);
+    mLogo->SetPosition(0x80, 0x60);
+    mParallel.AddTail(mLogo, mOam);
+    mChoice = 3;
+    mMenu = new DinoUiTitleMenu(mInput, (int *)&mChoice);
+    if (mMenu->MTask::mState == MTask::STATE_RUN) {
+        mMenu->Execute();
+    }
+    mParallel.AddTail(mMenu);
+    mMenu->Deactivate();
+    ((DinoUiTitleMenu *)mMenu)->mOam->mHidden = TRUE;
+    MTask *crossFade;
+    MTask *scale;
+    MFx32Point from(MFx32(2), MFx32(2));
+    scale = ((MExtAffinePicture *)mUnk8C)->GetScreen()->CreateScaleAnime(from, MFx32Point(MFx32(1), MFx32(1)), 30, 0);
+    MBlend *blend = gCurrentDisplay->mBlend;
+    crossFade = blend->CreateCrossFadeInTask(mUnk8C->GetPlaneMask(), 15, 0);
+    mSerial.AddTail(
+        (new MParallelTaskSet(TRUE))
+            ->Add(gLcd->GetTopDisplay()->mBright->CreateFadeInFromWhite(60, 0))
+            ->Add(gLcd->GetBottomDisplay()->mBright->CreateFadeInFromWhite(60, 0))
+            ->Add((new MSerialTaskSet(TRUE))
+                      ->Add(new MTimer(30))
+                      ->Add(mUnk8C->CreateShowTransfer())
+                      ->Add((new MParallelTaskSet(TRUE))->Add(crossFade)->Add(scale))));
+    for (int i = 30; i >= 0; i--) {
+        int half = i / 2;
+        int y = gDinoResource->GetRandom()->Next(i) - half;
+        int x = gDinoResource->GetRandom()->Next(i) - half;
+        TitleSerial(this)->AddTail(topBackdrop->CreateCoordTransfer(MPoint(x - 0x20, y - 0x20)),
+                        backdrop->CreateCoordTransfer(MPoint(x - 0x20, y - 0x20)),
+                        mUnk8C->CreateCoordTransfer(MPoint(x, y + 0x20)), new MTimer(1));
+    }
+    MTaskSet *slide =
+        (new MParallelTaskSet(TRUE))
+            ->Add(mUnk8C->CreateCoordAnime(MPoint(0, 0x20), MPoint(0, 0), 60, 12))
+            ->Add(((DinoUiTitleMenu *)mMenu)->mOam->CreateOffsetAnime(MPoint(0, -0x60), MPoint(0, 0), 60, 12))
+            ->Add((new MSerialTaskSet(TRUE))->Add(new MTimer(30))->Add(mLogo->CreatePlayTransfer(3, 0)));
+    MTask *menuShow = ((DinoUiTitleMenu *)mMenu)->mOam->CreateShowTransfer();
+    mSerial.AddTail(mLogo->CreateShowTransfer(), menuShow, slide);
+    if (gDinoBackup->TakeLoadFailed()) {
+        mSerial.AddTail(new DinoCommonWindowMessageBox(MPoint(0x80, 0x60),
+                                                       std::string(gDinoResource->GetText(data_0208ad04)), 4));
+    }
+    mState = data_ov004_02172f78.StateMenu_CC;
 }
 
 void DinoUiTitle::StateMenu() {
@@ -416,18 +618,18 @@ void DinoUiTitle::StateStart() {
         break;
     case 4:
         mTopResult = 1;
-        mState = data_ov004_02172f78.func_0215d818_13C;
+        mState = data_ov004_02172f78.StateTitle_13C;
         break;
     case 7:
         mSerial.AddTail(new DinoBackupReadValidater(NULL, NULL));
     case 5:
         mTopResult = 2;
-        mState = data_ov004_02172f78.func_0215d818_C4;
+        mState = data_ov004_02172f78.StateTitle_C4;
         break;
     case 6:
         DinoSoundPlayBgm(0x77, 0);
         mTopResult = 3;
-        mState = data_ov004_02172f78.func_0215d818_6C;
+        mState = data_ov004_02172f78.StateTitle_6C;
         break;
     }
 }
@@ -450,6 +652,71 @@ void DinoUiTitle::StateShowLogo() {
 }
 #pragma dont_inline reset
 
+
+// The title screen: the clouds, the backdrops, the gradation and the title picture; fades in (from white after the
+// opening or the wireless menus, else from black), then prepares the backup.
+void DinoUiTitle::StateTitle() {
+    if (gDinoBackup == NULL) {
+        return;
+    }
+    if (*mResult != 5) {
+        DinoSoundLoadScene(1);
+    }
+    mChoice = 3;
+    gLcd->mMain->ResetHooks();
+    gLcd->mSub->ResetHooks();
+    gLcd->mMain->ResetHooks();
+    gLcd->mMain->Setup(5, 3, 4, 1, 0, 0);
+    gLcd->mMain->mBg->SetMode(0);
+    gLcd->mSub->Setup(5, 2, 4, 1, 0, 0);
+    gLcd->mSub->SetBackdrop(0x8000);
+    gLcd->mSub->mBg->SetMode(3);
+    gLcd->mMain->mObj->Show();
+    gLcd->mSub->mObj->Show();
+    gLcd->SetBottomDisplay(gLcd->mMain);
+    SetDisplay(gLcd->mMain);
+    gLcd->VSyncNow();
+    mParallel.AddTail(new DinoUiOpeningCloud(gLcd->GetTopDisplay()));
+    MTextPicture *backdrop = data_ov004_02177284 =
+        new MTextPicture(gLcd->GetBottomDisplay(), data_ov004_0217354c, TRUE, false);
+    backdrop->SetPosition(-32, -32);
+    backdrop->SetPriority(3);
+    backdrop->Show();
+    mParallel.AddTail(backdrop);
+    MTextPicture *topBackdrop = new MTextPicture(gLcd->GetTopDisplay(), data_ov004_0217355c, TRUE, false);
+    topBackdrop->SetPosition(-32, -32);
+    topBackdrop->SetPriority(2);
+    topBackdrop->Show();
+    mParallel.AddTail(topBackdrop);
+    DinoGradationBg *gradation = new DinoGradationBg(gLcd->GetTopDisplay());
+    gradation->SetGradation(7, 0x4E, 0xFF, 0x59, 0x92, 0xFD);
+    mParallel.AddTail(gradation);
+    mUnk90 = new MExtAffinePicture(gLcd->GetTopDisplay(), data_ov004_02173570, TRUE, false);
+    mUnk90->SetPosition(0, 0x10);
+    mUnk90->Show();
+    mParallel.AddTail(mUnk90);
+    if (*mResult != 5 && *mResult != 7) {
+        MTask *top;
+        MTask *bottom;
+        bottom = gLcd->GetBottomDisplay()->mBright->CreateFadeInFromBlack(60, 0);
+        top = gLcd->GetTopDisplay()->mBright->CreateFadeInFromBlack(60, 0);
+        MParallelTaskSet *fades = new MParallelTaskSet(TRUE);
+        fades->AddTail(top);
+        fades->AddTail(bottom);
+        mSerial.AddTail(fades);
+    } else {
+        MTask *top;
+        MTask *bottom;
+        bottom = gLcd->GetBottomDisplay()->mBright->CreateFadeInFromWhite(30, 0);
+        top = gLcd->GetTopDisplay()->mBright->CreateFadeInFromWhite(30, 0);
+        MParallelTaskSet *fades = new MParallelTaskSet(TRUE);
+        fades->AddTail(top);
+        fades->AddTail(bottom);
+        mSerial.AddTail(fades);
+    }
+    mState = data_ov004_02172f78.StatePrepareBackup_DC;
+}
+
 // The health and safety warning (and the backup check).
 void DinoUiTitle::StateWarning() {
     MTextPicture *screen = new MTextPicture(data_ov004_02172f78.mScreenPaths[1], TRUE, true);
@@ -471,7 +738,7 @@ void DinoUiTitle::StateWarning() {
 
 void DinoUiTitle::StateAdvice() {
     if (mSkipped) {
-        mState = data_ov004_02172f78.func_0215e03c_EC;
+        mState = data_ov004_02172f78.StateTitleIntro_EC;
         return;
     }
     MTextPicture *screen = new MTextPicture(data_ov004_02172f78.mScreenPaths[2], TRUE, false);
@@ -489,7 +756,7 @@ void DinoUiTitle::StateAdvice() {
 
 void DinoUiTitle::StateAdvice2() {
     if (mSkipped) {
-        mState = data_ov004_02172f78.func_0215e03c_124;
+        mState = data_ov004_02172f78.StateTitleIntro_124;
         return;
     }
     MTextPicture *screen = new MTextPicture(data_ov004_02172f78.mScreenPaths[0], TRUE, false);

@@ -14,12 +14,20 @@ public:
         return r;
     }
     MFx32 Mul(MFx32 b) const;
+    // (As a member: the left operand stays in memory.)
+    MFx32 Times(MFx32 b) const;
     MFx32 &operator+=(MFx32 b);
     MFx32 &operator-=(MFx32 b);
     MFx32 &operator*=(MFx32 b);
     MFx32 &operator/=(MFx32 b);
 
     fx32 v;
+};
+
+// An MFx32 made from a constant, rounded as FX32_CONST does (constructed in place, unlike FromRaw's copy; a class of
+// its own so that MFx32's integer conversions stay unambiguous).
+struct MFx32Const : MFx32 {
+    MFx32Const(double d) { v = (fx32)(d > 0 ? d * 4096.0 + 0.5 : d * 4096.0 - 0.5); }
 };
 
 inline bool operator==(MFx32 a, MFx32 b) {
@@ -78,6 +86,10 @@ inline MFx32 MFx32::Mul(MFx32 b) const {
     MFx32 r;
     r.v = FX_Mul(v, b.v);
     return r;
+}
+
+inline MFx32 MFx32::Times(MFx32 b) const {
+    return *this * b;
 }
 
 inline MFx32 &MFx32::operator+=(MFx32 b) {
@@ -145,6 +157,10 @@ inline bool operator==(const MFx32Point &a, const MFx32Point &b) {
     return a.x == b.x && a.y == b.y;
 }
 
+inline bool operator!=(const MFx32Point &a, const MFx32Point &b) {
+    return a.x != b.x || a.y != b.y;
+}
+
 inline MFx32Point operator+(const MFx32Point &a, const MFx32Point &b) {
     return MFx32Point(a.x + b.x, a.y + b.y);
 }
@@ -174,9 +190,9 @@ inline MFx32 MFx32Point::Length() const {
 }
 
 struct MFx32Circle {
-    MFx32Circle(MFx32 x_, MFx32 y_, MFx32 r_) {
-        x = x_;
-        y = y_;
+    MFx32Circle(MFx32Point center, MFx32 r_) {
+        x = center.x;
+        y = center.y;
         r = r_;
     }
 
@@ -254,6 +270,11 @@ inline MFx32Point MFx32Rect::PushOut(const MFx32Circle &c) const {
 // The angle (0-0xFFFF) of the direction (x, y).
 inline u16 MFx32Atan2(MFx32 y, MFx32 x) {
     return FX_Atan2Idx(y.v, x.v);
+}
+
+// The angle of the vector.
+inline u16 MFx32PointAngle(MFx32Point v) {
+    return MFx32Atan2(v.y, v.x);
 }
 
 #endif

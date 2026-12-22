@@ -1,7 +1,4 @@
 // MSimpleMenu.
-// NONMATCHING: Init and Start (the pointer-to-member constants and the type infos come out in a different order in
-// .data, so their offsets from the data anchor differ), AddItem and Start (the string temporary), Layout, SetCursor,
-// Decide and Update (register allocation and scheduling), append_realloc (as everywhere).
 
 #pragma ipa file
 
@@ -17,17 +14,18 @@
 
 // For fonts without a palette: black on white.
 static const u16 sPalette[2] = {0x0000, 0x7FFF};
-// Where the items are laid out.
-static struct {
-    int left, top, right, bottom;
-} sArea = {0, 0, 0, 0};
-
 // The TU's pooled pointer-to-member constants (see menu.cpp).
 extern "C" struct {
     u8 unk00[4];
     void (MSimpleMenu::*Update_04)();   // 0x04
     void (MSimpleMenu::*Start_0C)();    // 0x0C
 } data_020c45f8;
+
+// Where the items are laid out (pooled at 0x70, set by the static init).
+struct MSimpleMenuArea {
+    int left, top, right, bottom;
+};
+#define sArea DINO_POOL_NV(MSimpleMenuArea, data_020c45f8, 0x70)
 
 MSimpleMenu::MSimpleMenu(int *result, MFont *font, const Item *items, int initial)
     : MProcess(NULL), mResult(result), mFont(font), mItems(items), mInitial(initial), mHasCancel(FALSE),
@@ -40,8 +38,7 @@ void MSimpleMenu::Init() {
     mFont->SetColors(0, 1, 0);
     mAnimTasks = new MParallelTaskSet;
     mViews = new MParallelTaskSet;
-    mParallel.AddTail(mAnimTasks);
-    mParallel.AddTail(mViews);
+    mParallel.AddTail(mAnimTasks, mViews);
     mState = data_020c45f8.Start_0C;
 }
 
@@ -68,23 +65,30 @@ void MSimpleMenu::AddEntry(int id, MView *view) {
 void MSimpleMenu::AddItem(int id, std::string text) {
     const char *s = text.c_str();
     MIndicator *item = new MIndicator(
-        new MObjCanvas(GetDisplay(), GetDisplay()->mObj->mOam, mFont->MeasureText(s, 0, 0),
+        new MObjCanvas(GetDisplay(), mFont->MeasureText(s, 0, 0),
                        mFont->GetPalette() != NULL ? mFont->GetPalette() : sPalette, TRUE),
         mFont, 0);
     item->SetText(s);
     AddEntry(id, item);
 }
 
-// Centers the items across the area, spread evenly down it.
+// Centers the items across the area, spread evenly down it. The byte offset is a named counter (a strength-reduced
+// index loses its register to `top`), set up inside the guard, and the count is taken as size + 1.
 void MSimpleMenu::Layout() {
-    for (u32 i = 0; i < mEntries.size(); i++) {
-        MView *view = mEntries[i].view;
-        u32 count = mEntries.size();
-        int top = sArea.top;
-        int width = view->GetWidth();
-        int height = view->GetHeight();
-        view->SetPosition((sArea.left + sArea.right) / 2 - width / 2,
-                          top + (sArea.bottom - top) * (i + 1) / (count + 1) - height / 2);
+    u32 i = 0;
+    if (i < mEntries.size()) {
+        u32 off = 0;
+        do {
+            MView *view = ((Entry *)((u8 *)&mEntries[0] + off))->view;
+            u32 count = mEntries.size() + 1;
+            int top = sArea.top;
+            int width = view->GetWidth();
+            int height = view->GetHeight();
+            view->SetPosition((sArea.left + sArea.right) / 2 - width / 2,
+                              top + (sArea.bottom - top) * (i + 1) / count - height / 2);
+            i++;
+            off += sizeof(Entry);
+        } while (i < mEntries.size());
     }
 }
 
@@ -101,7 +105,6 @@ MPoint MSimpleMenu::GetArrowPos(int side, int index) {
 
 // On the item with the id, or the first one.
 void MSimpleMenu::SetCursor(int id) {
-    u32 count = mEntries.size();
     int first = -1;
     u32 i;
     for (i = 0; i < mEntries.size(); i++) {
@@ -112,8 +115,13 @@ void MSimpleMenu::SetCursor(int id) {
             first = i;
         }
     }
+    const int count = mEntries.size();
     if (i == count) {
-        i = first >= 0 ? first : 0;
+        if (first >= 0) {
+            i = first;
+        } else {
+            i = 0;
+        }
     }
     mCursor = i;
     for (u32 side = 0; side < 2; side++) {
@@ -150,10 +158,7 @@ void MSimpleMenu::Decide(int id) {
             MoveCursor(i);
         }
     }
-    MTask *exit = MTaskExitTransfer::Create(this);
-    MTask *timer = new MTimer(10);
-    mSerial.AddTail(timer);
-    mSerial.AddTail(exit);
+    mSerial.AddTail(new MTimer(10), MTaskExitTransfer::Create(this));
 }
 
 void MSimpleMenu::MoveCursor(int index) {
@@ -180,7 +185,7 @@ void MSimpleMenu::Start() {
     }
     for (int side = 0; side < 2; side++) {
         MIndicator *indicator = new MIndicator(
-            new MObjCanvas(GetDisplay(), GetDisplay()->mObj->mOam, mFont->MeasureText(arrow, 0, 0),
+            new MObjCanvas(GetDisplay(), mFont->MeasureText(arrow, 0, 0),
                            mFont->GetPalette() != NULL ? mFont->GetPalette() : sPalette, TRUE),
             mFont, 0);
         if (!mLocked) {

@@ -19,7 +19,6 @@
 #include "game/dino_field_chara_hide_manpu_task.h"
 #include "game/dino_field_chara_model_motion_id_task.h"
 
-// NONMATCHING: the two dead MPoint temporaries of SetUnk2D8Pos are stored in a different order.
 DinoFieldChara::DinoFieldChara(DinoField *field, M3DScene *scene)
     : MProcess(NULL), mUnk114(0), mField(field), mScene(scene) {
     mUnk310 = 0;
@@ -28,7 +27,7 @@ DinoFieldChara::DinoFieldChara(DinoField *field, M3DScene *scene)
     mHead = NULL;
     mManpu = NULL;
     mEffect = NULL;
-    SetUnk2D8Pos(MPoint(0, 0));
+    mUnk2D8 = MFx32Point(MFx32(0), MFx32(0));
     mUnk2E0 = 0;
     ResetState();
     Add((u8 *) &mModel, 0x2C);
@@ -100,8 +99,12 @@ struct DinoFieldCharaData {
     u8 unk2E;
     u8 mUnk2F;          // 0x2F
     MFx32Rect mRect30;  // 0x30: the collision box, around the position
-    MRect mRect40;      // 0x40
+    MFx32Rect mRect40;  // 0x40
     MFx32 mUnk50;       // 0x50: -10 = the default
+    u32 mWalkStepCount; // 0x54: the frames of the walk motion with a footstep
+    u32 mWalkSteps;     // 0x58: offset of them (u16s)
+    u32 mRunStepCount;  // 0x5C: the same for the run motion
+    u32 mRunSteps;      // 0x60
 };
 
 // Defaults in main's data.
@@ -118,7 +121,6 @@ void DinoFieldChara::ResetState() {
 }
 
 // Forgets the models and tasks, then loads the character's data and models again (or stops, with no character).
-// NONMATCHING: the game also zeroes a dead 16-byte stack temporary (at the bottom of the frame) by the INT_MIN chain.
 void DinoFieldChara::Refresh() {
     mMoveTasks->Clear();
     mTaskSet->Clear();
@@ -133,8 +135,7 @@ void DinoFieldChara::Refresh() {
     mMotionModelsAlt.clear();
     mModelResource = M3DModelResource();
     mData = MResource<DinoCharaData>();
-    mUnk2D8.x = 0;
-    mUnk2D8.y = 0;
+    mUnk2D8 = MFx32Point(MFx32(0), MFx32(0));
     mUnk2E0 = 0;
     mBeholdTarget = 0;
     mBodyPos.x = mBodyPos.y = mBodyPos.z = 0x80000000;
@@ -174,7 +175,7 @@ u8 DinoFieldChara::GetUnk2D() {
     return ((DinoFieldCharaData *) mData.mFile.GetData())->mUnk2D;
 }
 
-MRect DinoFieldChara::GetRect40() {
+MFx32Rect DinoFieldChara::GetRect40() {
     const DinoFieldCharaData *data = (const DinoFieldCharaData *) mData.mFile.GetData();
     return data->mRect40;
 }
@@ -187,7 +188,7 @@ MFx32 DinoFieldChara::GetUnk50() {
     return v;
 }
 
-void DinoFieldChara::SetUnk2D8(MPoint pos, u32 a, u32 b) {
+void DinoFieldChara::SetUnk2D8(MFx32Point pos, u32 a, MFx32 b) {
     mUnk2D8 = pos;
     mUnk2E0 = a;
     mUnk2E4 = b;
@@ -197,12 +198,11 @@ void DinoFieldChara::ClearUnk2E0() {
     mUnk2E0 = 0;
 }
 
-// NONMATCHING: two dead stores to the MPoint temporaries are in a different order.
 void DinoFieldChara::StopWalking() {
     if (!mModel.unk05[0]) {
         SetMotion(1, 1, mField->GetMap()->GetWalkSpeed());
     }
-    SetUnk2D8Pos(MPoint(0, 0));
+    mUnk2D8 = MFx32Point(MFx32(0), MFx32(0));
     mUnk2E0 = 0;
 }
 
@@ -374,8 +374,8 @@ void DinoFieldChara::SetTask(DinoCharaTask task) {
     case 0: {
         DinoCharaState state;
         gDinoBackup->GetChara(mModel.id, &state);
-        mHomeX = state.x;
-        mHomeY = state.y;
+        mHome.x = state.x;
+        mHome.y = state.y;
         break;
     }
     case 2:
@@ -584,15 +584,150 @@ void DinoFieldChara::FinishBehold() {
     mBeholdTarget = 0;
 }
 
+// Each frame: the footstep sound on the motion's step frames, the manpu over the head, turning to the character
+// beheld; then (outside the field's unk258 mode) the reaction to the camera's focus or the task's step, and the walk.
+void DinoFieldChara::Idle() {
+    if (mModel.id == 0) {
+        return;
+    }
+    if (mUnk310 != 0) {
+        if (mBody != NULL) {
+            u32 frame = mBody->mUnk140 >> 4;
+            if (frame != mUnk314) {
+                mUnk314 = frame;
+                switch (mMotion) {
+                case 2:
+                    for (u32 i = 0; i < ((DinoFieldCharaData *) mData.mFile.GetData())->mWalkStepCount; i++) {
+                        DinoFieldCharaData *data = (DinoFieldCharaData *) mData.mFile.GetData();
+                        if (frame == ((u16 *) ((u8 *) data + data->mWalkSteps))[i]) {
+                            DinoSoundPlaySe(mUnk310, 0);
+                            break;
+                        }
+                    }
+                    break;
+                case 3:
+                    for (u32 i = 0; i < ((DinoFieldCharaData *) mData.mFile.GetData())->mRunStepCount; i++) {
+                        DinoFieldCharaData *data = (DinoFieldCharaData *) mData.mFile.GetData();
+                        if (frame == ((u16 *) ((u8 *) data + data->mRunSteps))[i]) {
+                            DinoSoundPlaySe(mUnk310, 0);
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        mUnk310 = 0;
+    }
+    if (mManpu != NULL) {
+        M3DModel *model = mBody->mModel;
+        MPoint head;
+        model->GetJointScreenPos(model->FindJoint("head"), &head);
+        mManpu->SetPosition(MPoint(head.x + mUnk2FC[0], head.y + mUnk2FC[1]));
+    }
+    if (mBeholdTarget != 0) {
+        DinoFieldChara *chara = mField->GetChara(mBeholdTarget);
+        if (chara != NULL) {
+            mModel.angle = MFx32PointAngle(chara->mModel.pos - mModel.pos);
+            ApplyMotion();
+        }
+    }
+    if (mField->IsUnk258()) {
+        return;
+    }
+    if (((DinoFieldCharaData *) mData.mFile.GetData())->mUnk20 == 1) {
+        u32 focus = mField->GetCamera()->GetFocus();
+        if (focus == 0) {
+            return;
+        }
+        DinoFieldChara *chara = mField->GetChara(focus);
+        if (chara == NULL) {
+            return;
+        }
+        DinoFieldCharaData *data = (DinoFieldCharaData *) mData.mFile.GetData();
+        MFx32Point d = chara->mModel.pos - mModel.pos;
+        BOOL near = d.x * d.x + d.y * d.y <= MFx32::FromRaw(FX_Mul(data->mNearRange.v, data->mNearRange.v));
+        if (near != IsUnkA1Motion()) {
+            PlayReaction();
+        }
+        ApplyMotion();
+        return;
+    }
+    if (((DinoFieldCharaData *) mData.mFile.GetData())->mUnk20 == 2) {
+        ApplyMotion();
+        return;
+    }
+    switch (mTask.unk4) {
+    case 0:
+        IdleNoTask();
+        break;
+    case 1:
+        IdleFollow();
+        break;
+    case 2:
+        IdleWander();
+        break;
+    case 3:
+        IdlePatrol();
+        break;
+    }
+    if (mUnk2E0 != 0) {
+        SetMotion(mUnk2E0, 1, mUnk2E4);
+        mUnk2E0 = 0;
+        if (mUnk2D8.x != MFx32(0) || mUnk2D8.y != MFx32(0)) {
+            mModel.angle = MFx32Atan2(mUnk2D8.y, mUnk2D8.x);
+            mModel.pos = mField->ResolveMove(this, mUnk2D8);
+        }
+        ApplyMotion();
+    }
+}
+
+// The following settings in the excavation settings' block at offset78.
+struct DinoFollowDefs {
+    u8 unk00[0x2C];
+    MFx32 trot;     // 0x2C: (times the walk speed) the speed from which it trots
+    MFx32 run;      // 0x30: and runs
+    MFx32 start;    // 0x34: how far the target must be to start following
+    MFx32 keep;     // 0x38: and to keep following
+    MFx32 factor;   // 0x3C: the speed per distance
+
+    MFx32 GetTrot() const { return trot; }
+    MFx32 GetRun() const { return run; }
+    MFx32 GetStart() const { return start; }
+    MFx32 GetKeep() const { return keep; }
+    MFx32 GetFactor() const { return factor; }
+};
+
+// The point's length, squaring x after y.
+static inline MFx32 DinoLength(const MFx32Point &p) {
+    MFx32 r;
+    s64 xx = p.x.v;
+    s64 yy = p.y.v;
+    *(vu16 *) 0x040002B0 = 1;
+    *(u64 *) 0x040002B8 = xx * xx + (yy * yy + 0x1000);
+    while (*(vu16 *) 0x040002B0 & 0x8000) {
+    }
+    r.v = *(vu32 *) 0x040002B4;
+    return r;
+}
+
 // Watching (mTask.unk28): turns to the camera's focus when it comes within range (w[0] around its height),
 // follows it at w[2] per second until it strays w[1] from home, waits w[4] frames, then walks home at w[3].
-// NONMATCHING: the frame is 8 bytes smaller (the game doesn't keep the factors of (height + range)^2 on the stack).
+// NONMATCHING: 98.0, the game keeps more copies of the products (frame is bigger).
+// Whether d is shorter than limit.
+static inline bool DinoWithin(const MFx32Point &d, MFx32 limit) {
+    return d.x * d.x + d.y * d.y < limit * limit;
+}
+
 BOOL DinoFieldChara::func_02162154() {
+    MFx32Point d;
+    MFx32 height;
+    MFx32 range;
     if (!mTask.unk28.active) {
         return FALSE;
     }
-    u32 focus = mField->GetCamera()->GetFocus();
-    if (focus == 0) {
+    int focus = mField->GetCamera()->GetFocus();
+    if (0 == focus) {
         return FALSE;
     }
     DinoFieldChara *chara = mField->GetChara(focus);
@@ -602,22 +737,26 @@ BOOL DinoFieldChara::func_02162154() {
     switch (mModel.unk10) {
     case 0: {
         MFx32Point d = chara->GetModel()->pos - mModel.pos;
-        MFx32 range = MFx32::FromRaw(mTask.unk28.w[0]);
-        MFx32 height = chara->GetHeight();
-        if (d.x * d.x + d.y * d.y < (height + range) * (height + range)) {
+        range.v = mTask.unk28.w[0];
+        height = chara->GetHeight();
+        MFx32 limit = height + range;
+        if (0 != DinoWithin(d, limit)) {
             mModel.unk10 = 1;
         } else {
             return FALSE;
+        MFx32 range;
         }
         break;
     }
     case 1: {
-        MFx32Point d = chara->GetModel()->pos - mModel.pos;
-        MFx32 speed = MFx32::FromRaw(mTask.unk28.w[2] / 60);
-        MFx32Point v = d / d.Length() * speed;
-        SetUnk2D8(MPoint(v.x.v, v.y.v), 2, FX32_ONE);
-        MFx32Point away = mModel.pos - MFx32Point(mHomeX, mHomeY);
-        MFx32 limit = MFx32::FromRaw(mTask.unk28.w[1]);
+        MFx32 speed;
+        MFx32Point away;
+        d = chara->GetModel()->pos - mModel.pos;
+        speed = MFx32::FromRaw((s32)mTask.unk28.w[2] / 60);
+        SetUnk2D8(d / d.Length() * speed, 2, MFx32(1));
+        away = mModel.pos - mHome;
+        MFx32 limit;
+        limit = MFx32::FromRaw(mTask.unk28.w[1]);
         if (away.x * away.x + away.y * away.y > limit * limit) {
             mModel.unk10 = 2;
             *(u16 *) mModel.unk14 = 0;
@@ -626,23 +765,26 @@ BOOL DinoFieldChara::func_02162154() {
     }
     case 2: {
         if (++*(u16 *) mModel.unk14 >= mTask.unk28.w[4]) {
+            MFx32 limit;
             MFx32Point d = chara->GetModel()->pos - mModel.pos;
-            MFx32 range = MFx32::FromRaw(mTask.unk28.w[0]);
+            range.v = mTask.unk28.w[0];
             MFx32 height = chara->GetHeight();
-            if (d.x * d.x + d.y * d.y < (height + range) * (height + range)) {
+            limit = height + range;
+            if (DinoWithin(d, limit)) {
                 mModel.unk10 = 1;
                 break;
             }
         }
-        MFx32Point d = MFx32Point(mHomeX, mHomeY) - mModel.pos;
-        MFx32 speed = MFx32::FromRaw(mTask.unk28.w[3] / 60);
+        const MFx32Point d = mHome - mModel.pos;
+        MFx32 speed = MFx32::FromRaw((s32)mTask.unk28.w[3] / 60);
         MFx32 len = d.Length();
-        if (len <= speed * MFx32(10)) {
-            SetMotion(1, 1, MFx32(1));
+        if (len <= speed.Times(MFx32(10))) {
+            MFx32 perm745(1);
+            SetMotion(1, 1, perm745);
             mModel.unk10 = 0;
         } else {
-            MFx32Point v = d / len * speed;
-            SetUnk2D8(MPoint(v.x.v, v.y.v), 2, FX32_ONE);
+            MFx32 perm107(1);
+            SetUnk2D8(d / len * speed, 2, perm107);
         }
         break;
     }
@@ -653,6 +795,116 @@ BOOL DinoFieldChara::func_02162154() {
 void DinoFieldChara::IdleNoTask() {
     if (!mField->IsUnk258()) {
         func_02162154();
+    }
+}
+
+// Following (mTask.unk8.fellow): walks after its target, faster the further it is (and only once it's far enough,
+// or a little nearer while already walking).
+// NONMATCHING: 95%, register allocation (the game keeps the squared length's high word in r4, the defs in r6).
+void DinoFieldChara::IdleFollow() {
+    if (mField->IsUnk258()) {
+        return;
+    }
+    DinoFieldChara *chara = mField->GetChara(mTask.unk8.fellow.target);
+    if (chara == NULL) {
+        return;
+    }
+    MFx32Point d = chara->GetModel()->pos - mModel.pos;
+    MFx32 len = DinoLength(d);
+    MFx32 speed;
+    MFx32 walk = mField->GetMap()->GetWalkSpeed();
+    const DinoFollowDefs *defs = (const DinoFollowDefs *)gDinoResource->GetExcavate78();
+    u32 mode;
+    BOOL follow = FALSE;
+    if (len >= defs->GetStart()) {
+        follow = TRUE;
+    } else if (len >= defs->GetKeep() && (mUnk2D8.x != MFx32(0) || mUnk2D8.y != MFx32(0))) {
+        follow = TRUE;
+    }
+    if (follow) {
+        speed = len * defs->GetFactor() * walk;
+        if (speed >= defs->GetRun() * walk) {
+            mode = 3;
+        } else if (speed >= defs->GetTrot() * walk) {
+            mode = 2;
+        } else {
+            mode = 1;
+        }
+    } else {
+        speed = 0;
+        mode = 1;
+    }
+    SetUnk2D8(d / d.Length() * speed, mode, walk);
+}
+
+static inline MFx32Point AngleToDir(u16 angle) {
+    return MFx32Point(MFx32::FromRaw(FX_SinCosTable_[(angle >> 4) * 2 + 1]), MFx32::FromRaw(FX_SinCosTable_[(angle >> 4) * 2]));
+}
+
+// Wandering (mTask.unk8.wander): waits w[0] to w[1] frames, then walks at w[2] per second to a random point within
+// w[3] of where the backup has the character.
+// NONMATCHING: the game keeps the random distance in its own stack slot across the Next call.
+void DinoFieldChara::IdleWander() {
+    if (mField->IsUnk258() || func_02162154()) {
+        return;
+    }
+    if (mUnkC0 != 0) {
+        if (--mUnkC0 != 0) {
+            return;
+        }
+        DinoCharaState state;
+        gDinoBackup->GetChara(mModel.id, &state);
+        MFx32Point offset = AngleToDir(gDinoResource->GetRandom()->Next(0x10000)) *
+                            (gDinoResource->GetRandom()->NextFraction() * MFx32::FromRaw(mTask.unk8.wander.w[3]));
+        MFx32Point target(state.x + offset.x, state.y + offset.y);
+        mHome = target;
+    }
+    MFx32Point d = mHome - mModel.pos;
+    MFx32 speed = MFx32::FromRaw((s32)mTask.unk8.wander.w[2] / 60);
+    MFx32 len = d.Length();
+    if (len <= speed.Times(MFx32(10))) {
+        SetMotion(1, 1, MFx32(1));
+        mUnkC0 = mTask.unk8.wander.w[0] + MFx32ToInt(MFx32(mTask.unk8.wander.w[1] - mTask.unk8.wander.w[0]) *
+                                                     gDinoResource->GetRandom()->NextFraction());
+    } else {
+        SetUnk2D8(d / len * speed, 2, MFx32(1));
+    }
+}
+
+static inline MFx32Point RegionCenterFx(DinoRegionCenter p) {
+    return MFx32Point(MFx32(p.unk00), MFx32(p.unk04));
+}
+
+// Patrolling (mTask.unk8.patrol): waits w[0] to w[1] frames, then walks at w[2] per second to the center of the next
+// region in its list.
+// NONMATCHING: 98.8, the squared length's sum is kept in other registers.
+void DinoFieldChara::IdlePatrol() {
+    if (mField->IsUnk258() || func_02162154()) {
+        return;
+    }
+    if (mUnkC0 != 0) {
+        if (--mUnkC0 != 0) {
+            return;
+        }
+        u32 i;
+        for (i = 0; i < mTask.unk8.patrol.count; i++) {
+            if (mUnkC4 == mTask.unk8.patrol.points[i]) {
+                i++;
+                break;
+            }
+        }
+        i %= mTask.unk8.patrol.count;
+        mUnkC4 = mTask.unk8.patrol.points[i];
+        mHome = RegionCenterFx(gDinoResource->GetRegionCenter(mUnkC4));
+    }
+    MFx32Point d = mHome - mModel.pos;
+    MFx32 speed = MFx32::FromRaw((s32)mTask.unk8.patrol.w[2] / 60);
+    if (DinoLength(d) <= speed.Times(MFx32(10))) {
+        SetMotion(1, 1, MFx32(1));
+        mUnkC0 = mTask.unk8.patrol.w[0] + MFx32ToInt(MFx32(mTask.unk8.patrol.w[1] - mTask.unk8.patrol.w[0]) *
+                                                     gDinoResource->GetRandom()->NextFraction());
+    } else {
+        SetUnk2D8(d / d.Length() * speed, 2, MFx32(1));
     }
 }
 
@@ -945,6 +1197,11 @@ void DinoFieldChara::SetEffect(u32 effect) {
 }
 
 #pragma auto_inline off
+// (clear and insert_node_at go ahead of destroy, as in the game.)
+template void DinoFieldCharaCacheTree::clear();
+template DinoFieldCharaCacheTree::node_base *DinoFieldCharaCacheTree::insert_node_at(node_base *parent, bool left,
+                                                                                  bool leftmost,
+                                                                                  const value_type &v);
 template DinoFieldCharaCacheTree::node_base *DinoFieldCharaCacheTree::find_insert_position(const u32 &k,
                                                                                         node_base *&last_not_greater,
                                                                                         bool &left, bool &leftmost);

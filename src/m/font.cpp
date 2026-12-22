@@ -192,14 +192,13 @@ M1BitFont::M1BitFont(const MFontData *data) : MRawFont(data) {
     mUnk20 = (GetData()->flags & 1) ? 1 : 0;
 }
 
-// NONMATCHING: the destination address gets r6 instead of r7 (also M4BitFont::Draw).
 void M1BitFont::Draw(MChrBlock *chr, u32 tile, MPoint size, MPoint pos, u32 code) {
     const u8 *glyph = FindGlyph(code);
     const u8 *bits = glyph + 2;
     if (bits != NULL) {
         gLooper->AddTransferTask(new MChr16BinFontTransfer(bits, GetGlyphSize(code), size, pos, GetColor(),
                                                            GetShadowColor(), GetBackColor(), mUnk20,
-                                                           (void *)(chr->addr + tile * chr->unitSize)));
+                                                           (void *)chr->GetTileAddr(tile)));
     }
 }
 
@@ -221,7 +220,7 @@ void M4BitFont::Draw(MChrBlock *chr, u32 tile, MPoint size, MPoint pos, u32 code
     const u8 *bits = glyph + 2;
     if (bits != NULL) {
         gLooper->AddTransferTask(new MChr16FontTransfer(bits, GetGlyphSize(code), size, pos, mOwnColors,
-                                                        (void *)(chr->addr + tile * chr->unitSize)));
+                                                        (void *)chr->GetTileAddr(tile)));
     }
 }
 
@@ -333,6 +332,276 @@ MFontSet::MFontSet(std::string path, int color, int shadow, int back) : mResourc
         }
     }
     SetColors(color, shadow, back);
+}
+
+// A glyph row's four pixels per halfword, read as a word (the glyph data is only halfword aligned).
+static inline u32 MReadGlyphWord(const u32 *src) {
+    return ((const u16 *) src)[0] | (((const u16 *) src)[1] << 16);
+}
+
+// Draws a 4-bit glyph into 4-bit tiles at a pixel position, clipped to the destination; with its own colors, the
+// glyph's zero pixels are transparent.
+// NONMATCHING (99.96): the instructions and registers match; the game's stack slots for width, the plain loop's
+// lastMask & firstMask, firstMask and the own-colors loop's word are rotated from ours (the game gives the word the
+// lowest). The no-op (int) casts on width and the signed firstMask are permuter finds that move some of them; mask
+// declared outside the own-colors loop fixes that loop's registers.
+void MChr16FontTransfer::Transfer() {
+    const u32 *src = (const u32 *) mSrc;
+    int srcWords = (mGlyphSize.x + 7) >> 3;
+    if (mPos.y < 0) {
+        src += srcWords * -mPos.y;
+        mGlyphSize.y += mPos.y;
+        mPos.y = 0;
+    }
+    int over = mPos.y + mGlyphSize.y - mSize.y * 8;
+    if (over > 0) {
+        mGlyphSize.y -= over;
+    }
+    int rows = mGlyphSize.y;
+    int width = mSize.x;
+    u32 *dst = (u32 *) ((u8 *) mDest + ((mPos.x >> 3) + (mPos.y >> 3) * (int) mSize.x) * 32 + (mPos.y & 7) * 4);
+    int shift = mPos.x & 7;
+    int firstMask = ~((1 << (shift * 4)) - 1);
+    int end = shift + mGlyphSize.x;
+    int endShift = end & 7;
+    u32 lastMask = (1 << (endShift * 4)) - 1;
+    if (endShift == 0) {
+        lastMask = 1 - 2;
+    }
+    int words = (end + 7) >> 3;
+    int nextRow = -words * 8 + 1;
+    int nextTileRow = nextRow + (width - 1) * 8;
+    u32 first = mPos.x < 0 ? -(mPos.x >> 3) : 0;
+    int overX = mPos.x + mGlyphSize.x - (int) width * 8;
+    u32 last = overX > 0 ? words - ((overX + 7) >> 3) : words;
+    shift *= 4;
+    if (!mOwnColors) {
+        while (rows != 0) {
+            u32 i;
+            u32 carry = 0;
+            for (i = 0; i < words; i++) {
+                u32 word = MReadGlyphWord(src);
+                u32 out = (word << shift) | (carry >> (32 - shift));
+                if (i >= first && i < last) {
+                    if (i == 0 && i == words - 1) {
+                        *dst = (*dst & ~(lastMask & firstMask)) | (out & (firstMask & lastMask));
+                    } else if (i == 0) {
+                        *dst = (*dst & ~firstMask) | (out & firstMask);
+                    } else if (i == words - 1) {
+                        *dst = (*dst & ~lastMask) | (out & lastMask);
+                    } else {
+                        *dst = out;
+                    }
+                }
+                carry = word;
+                src++;
+                dst += 8;
+            }
+            src -= words - srcWords;
+            dst = (u32 *) ((u8 *) dst + ((((u8 *) dst - (u8 *) mDest) & 0x1F) != 0x1C ? nextRow * 4 : nextTileRow * 4));
+            rows--;
+        }
+    } else {
+        while (rows != 0) {
+            u32 carry = 0;
+            u32 mask;
+            for (u32 i = 0; i < words; i++) {
+                u32 word = MReadGlyphWord(src);
+                u32 out = (word << shift) | (carry >> (32 - shift));
+                // A nibble mask of the nonzero pixels.
+                mask = (((out + ((~out >> 1) & 0x77777777)) & 0x88888888) >> 3) + 0x77777777;
+                mask ^= 0x77777777;
+                if (i >= first && i < last) {
+                    if (i == 0 && i == words - 1) {
+                        mask &= lastMask & firstMask;
+                        *dst = (*dst & ~mask) | (out & mask);
+                    } else if (i == 0) {
+                        *dst = (*dst & ~(firstMask & mask)) | (firstMask & out & mask);
+                    } else if (i == words - 1) {
+                        *dst = (*dst & ~(lastMask & mask)) | (lastMask & out & mask);
+                    } else {
+                        *dst = (*dst & ~mask) | (out & mask);
+                    }
+                }
+                carry = word;
+                src++;
+                dst += 8;
+            }
+            src -= words - srcWords;
+            dst = (u32 *) ((u8 *) dst + ((((u8 *) dst - (u8 *) mDest) & 0x1F) != 0x1C ? nextRow * 4 : nextTileRow * 4));
+            rows--;
+        }
+    }
+}
+
+extern "C" const u32 data_0208cccc[256];    // each byte's bits spread to nibbles (bit 7 to the top nibble's 1)
+
+// Draws a 1-bit glyph into 4-bit tiles at a pixel position, clipped to the destination: the glyph's pixels in
+// mShadowColor (shifted up by mUnk3C), the rest of its box in mColor (kept for -1), and, unless mColor is mBackColor,
+// a shadow one pixel down and right in mBackColor.
+// NONMATCHING (74%): the instructions follow the game's, but its registers differ (the game spills each row's kept
+// pixel mask where ours spills the glyph's pixels, and keeps a 1 in a register in the setup), as in the 4-bit
+// transfer.
+void MChr16BinFontTransfer::Transfer() {
+    u32 glyph;
+    int rows;
+    const u8 *src = mSrc;
+    const u32 *spread;
+    int srcBytes = (mGlyphSize.x + 7) >> 3;
+    if (mPos.y < 0) {
+        src += srcBytes * -mPos.y;
+        mGlyphSize.y += mPos.y;
+        mPos.y = 0;
+    }
+    int over = mPos.y + mGlyphSize.y - mSize.y * 8;
+    if (over > 0) {
+        mGlyphSize.y -= over;
+    }
+    rows = mGlyphSize.y;
+    int width = mSize.x;
+    u32 *dst = (u32 *) ((u8 *) mDest + ((mPos.x >> 3) + (mPos.y >> 3) * width) * 32 + (mPos.y & 7) * 4);
+    u32 shift = mPos.x & 7;
+    u32 mask = (1 << mGlyphSize.x) - 1;
+    int overX = mPos.x + mGlyphSize.x - width * 8;
+    if (overX > 0) {
+        mask &= ~((1 << overX) - 1);
+    }
+    mask <<= 32 - mGlyphSize.x - shift;
+    if (mPos.x < 0) {
+        mask &= (1 << ((mPos.x >> 3) + 4) * 8) - 1;
+    }
+    u32 words = (shift + (mGlyphSize.x + 7)) >> 3;
+    const int nextRow = -words * 8 + 1;
+    int nextTileRow = nextRow + (width - 1) * 8;
+    spread = data_0208cccc;
+    if (mColor == mBackColor) {
+        while (rows) {
+            u32 bits = 0;
+            switch (srcBytes) {
+            case 3:
+                bits = (src[0] << 24) | (src[1] << 16) | (src[2] << 8);
+                src += 3;
+                break;
+            case 2:
+                bits = (src[0] << 24) | (src[1] << 16);
+                src += 2;
+                break;
+            case 1:
+                bits = src[0] << 24;
+                src += 1;
+                break;
+            }
+            glyph = mask & ((bits >> shift) << mUnk3C);
+            u32 fill = mask & ~glyph;
+            u32 keep = ~mask;
+            if (mColor == -1) {
+                keep |= fill;
+                fill = 0;
+            }
+            switch (words) {
+            case 1:
+                dst[0] = (dst[0] & spread[(u8) (keep >> 24)] * 0xF) | spread[(u8) (glyph >> 24)] * mShadowColor |
+                         spread[(u8) (fill >> 24)] * mColor;
+                dst += 8;
+                break;
+            case 2:
+                dst[0] = (dst[0] & spread[(u8) (keep >> 24)] * 0xF) | spread[(u8) (glyph >> 24)] * mShadowColor |
+                         spread[(u8) (fill >> 24)] * mColor;
+                dst[8] = (dst[8] & spread[(u8) (keep >> 16)] * 0xF) | spread[(u8) (glyph >> 16)] * mShadowColor |
+                         spread[(u8) (fill >> 16)] * mColor;
+                dst += 16;
+                break;
+            case 3:
+                dst[0] = (dst[0] & spread[(u8) (keep >> 24)] * 0xF) | spread[(u8) (glyph >> 24)] * mShadowColor |
+                         spread[(u8) (fill >> 24)] * mColor;
+                dst[8] = (dst[8] & spread[(u8) (keep >> 16)] * 0xF) | spread[(u8) (glyph >> 16)] * mShadowColor |
+                         spread[(u8) (fill >> 16)] * mColor;
+                dst[16] = (dst[16] & spread[(u8) (keep >> 8)] * 0xF) | spread[(u8) (glyph >> 8)] * mShadowColor |
+                          spread[(u8) (fill >> 8)] * mColor;
+                dst += 24;
+                break;
+            case 4:
+                dst[0] = (dst[0] & spread[(u8) (keep >> 24)] * 0xF) | spread[(u8) (glyph >> 24)] * mShadowColor |
+                         spread[(u8) (fill >> 24)] * mColor;
+                dst[8] = (dst[8] & spread[(u8) (keep >> 16)] * 0xF) | spread[(u8) (glyph >> 16)] * mShadowColor |
+                         spread[(u8) (fill >> 16)] * mColor;
+                dst[16] = (dst[16] & spread[(u8) (keep >> 8)] * 0xF) | spread[(u8) (glyph >> 8)] * mShadowColor |
+                          spread[(u8) (fill >> 8)] * mColor;
+                dst[24] = (dst[24] & spread[(u8) keep] * 0xF) | spread[(u8) glyph] * mShadowColor |
+                          spread[(u8) fill] * mColor;
+                dst += 32;
+                break;
+            }
+            dst = (u32 *) ((u8 *) dst + ((((u8 *) dst - (u8 *) mDest) & 0x1F) != 0x1C ? nextRow * 4 : nextTileRow * 4));
+            rows--;
+        }
+    } else {
+        u32 shadow = 0;
+        u32 bits = 0;
+        while (rows != 0) {
+            u32 prev = shadow;
+            switch (srcBytes) {
+            case 3:
+                bits = (src[0] << 24) | (src[1] << 16) | (src[2] << 8);
+                src += 3;
+                break;
+            case 2:
+                bits = (src[0] << 24) | (src[1] << 16);
+                src += 2;
+                break;
+            case 1:
+                bits = src[0] << 24;
+                src += 1;
+                break;
+            }
+            u32 row = (bits >> shift) << mUnk3C;
+            shadow = row >> 1;
+            u32 glyph = mask & row;
+            u32 drop = prev & (mask & ~glyph);
+            u32 keep = ~mask;
+            u32 fill = mask & ~(glyph | drop);
+            if (mColor == -1) {
+                keep |= fill;
+                fill = 0;
+            }
+            switch (words) {
+            case 1:
+                dst[0] = (dst[0] & spread[(u8) (keep >> 24)] * 0xF) | spread[(u8) (glyph >> 24)] * mShadowColor |
+                         spread[(u8) (fill >> 24)] * mColor | spread[(u8) (drop >> 24)] * mBackColor;
+                dst += 8;
+                break;
+            case 2:
+                dst[0] = (dst[0] & spread[(u8) (keep >> 24)] * 0xF) | spread[(u8) (glyph >> 24)] * mShadowColor |
+                         spread[(u8) (fill >> 24)] * mColor | spread[(u8) (drop >> 24)] * mBackColor;
+                dst[8] = (dst[8] & spread[(u8) (keep >> 16)] * 0xF) | spread[(u8) (glyph >> 16)] * mShadowColor |
+                         spread[(u8) (fill >> 16)] * mColor | spread[(u8) (drop >> 16)] * mBackColor;
+                dst += 16;
+                break;
+            case 3:
+                dst[0] = (dst[0] & spread[(u8) (keep >> 24)] * 0xF) | spread[(u8) (glyph >> 24)] * mShadowColor |
+                         spread[(u8) (fill >> 24)] * mColor | spread[(u8) (drop >> 24)] * mBackColor;
+                dst[8] = (dst[8] & spread[(u8) (keep >> 16)] * 0xF) | spread[(u8) (glyph >> 16)] * mShadowColor |
+                         spread[(u8) (fill >> 16)] * mColor | spread[(u8) (drop >> 16)] * mBackColor;
+                dst[16] = (dst[16] & spread[(u8) (keep >> 8)] * 0xF) | spread[(u8) (glyph >> 8)] * mShadowColor |
+                          spread[(u8) (fill >> 8)] * mColor | spread[(u8) (drop >> 8)] * mBackColor;
+                dst += 24;
+                break;
+            case 4:
+                dst[0] = (dst[0] & spread[(u8) (keep >> 24)] * 0xF) | spread[(u8) (glyph >> 24)] * mShadowColor |
+                         spread[(u8) (fill >> 24)] * mColor | spread[(u8) (drop >> 24)] * mBackColor;
+                dst[8] = (dst[8] & spread[(u8) (keep >> 16)] * 0xF) | spread[(u8) (glyph >> 16)] * mShadowColor |
+                         spread[(u8) (fill >> 16)] * mColor | spread[(u8) (drop >> 16)] * mBackColor;
+                dst[16] = (dst[16] & spread[(u8) (keep >> 8)] * 0xF) | spread[(u8) (glyph >> 8)] * mShadowColor |
+                          spread[(u8) (fill >> 8)] * mColor | spread[(u8) (drop >> 8)] * mBackColor;
+                dst[24] = (dst[24] & spread[(u8) keep] * 0xF) | spread[(u8) glyph] * mShadowColor |
+                          spread[(u8) fill] * mColor | spread[(u8) drop] * mBackColor;
+                dst += 32;
+                break;
+            }
+            dst = (u32 *) ((u8 *) dst + ((((u8 *) dst - (u8 *) mDest) & 0x1F) != 0x1C ? nextRow * 4 : nextTileRow * 4));
+            rows--;
+        }
+    }
 }
 
 MChr16BinFontTransfer::~MChr16BinFontTransfer() {

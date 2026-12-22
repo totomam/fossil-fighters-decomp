@@ -317,26 +317,37 @@ namespace std {
         };
         // The header: its left link is the root (the root's parent is the header).
         // Frees a new node unless released (the stack temporaries these make match the game's insert_node_at;
-        // the real MSL shape is a guess).
+        // the real MSL shape is a guess: an allocator/pointer pair whose pointer is handed through a by-value
+        // wrapper first, which puts the wrapper's two copies in the game's slot order).
         struct __node_e {};
         struct __node_p {
             __node_p(node *p) : p_(p) {}
             node *p_;
         };
-        struct __node_hold {
-            __node_hold(__node_e, void *a, __node_p p) : alloc_(a), p_(p.p_) {}
-            ~__node_hold() {
-                if (p_ != 0) {
-                    ::operator delete(p_);
-                }
-            }
-            node *release() {
-                node *p = p_;
-                p_ = 0;
-                return p;
-            }
+        struct __node_pair {
+            __node_pair(void *a, node *p) : alloc_(a), p_(p) {}
             void *alloc_;
             node *p_;
+        };
+        struct __node_hold {
+            __node_hold(__node_e, void *a, node *n) : d_(a, get(__node_p(n))) {}
+            ~__node_hold() {
+                // (Through p_'s address: the game keeps the guard on the stack even when constructing the value
+                // calls nothing.)
+                node **pp = &d_.p_;
+                if (*pp != 0) {
+                    ::operator delete(*pp);
+                }
+            }
+            static node *get(__node_p p) {
+                return p.p_;
+            }
+            node *release() {
+                node *p = d_.p_;
+                d_.p_ = 0;
+                return p;
+            }
+            __node_pair d_;
         };
         // Trees of values with a non-trivial destructor have a word between the header and leftmost_ that's
         // never written (seen in the game's map<MArchiveFile, ...> and map<u32, DinoEventEpisode>; the real MSL
@@ -381,6 +392,41 @@ namespace std {
                 return node_ == x.node_;
             }
             bool operator!=(const iterator &x) const {
+                return node_ != x.node_;
+            }
+
+            node_base *node_;
+        };
+
+        // (An iterator converts through a constructor with an empty local, which leaves a zeroed byte on the stack.)
+        struct __const_tag {};
+        class const_iterator {
+        public:
+            typedef bidirectional_iterator_tag iterator_category;
+            typedef Value value_type;
+            typedef ptrdiff_t difference_type;
+            typedef const Value *pointer;
+            typedef const Value &reference;
+
+            const_iterator() {}
+            explicit const_iterator(node_base *n) : node_(n) {}
+            const_iterator(const iterator &i) : node_(i.node_) {
+                __const_tag t = __const_tag();
+            }
+            const Value &operator*() const {
+                return static_cast<node *>(node_)->data_;
+            }
+            const Value *operator->() const {
+                return &static_cast<node *>(node_)->data_;
+            }
+            const_iterator &operator++() {
+                increment(node_);
+                return *this;
+            }
+            bool operator==(const const_iterator &x) const {
+                return node_ == x.node_;
+            }
+            bool operator!=(const const_iterator &x) const {
                 return node_ != x.node_;
             }
 
@@ -471,8 +517,8 @@ namespace std {
             printf("Memory allocation failure");
             abort();
         }
-        __node_hold hold(__node_e(), (void *) &header_, __node_p(n));
-        ::new (&n->data_) Value(v);
+        __node_hold hold(__node_e(), (void *) &header_, n);
+        ::new (&hold.d_.p_->data_) Value(v);
         n = hold.release();
         n->right_ = 0;
         n->left_ = 0;
@@ -500,12 +546,15 @@ namespace std {
         return iterator(insert_node_at(p, left, leftmost, v));
     }
 
+    // (A TU can leave it to another file, as the game's linker did: then no weak copy lands after its caller.)
+#ifndef MSL_TREE_DTOR_ELSEWHERE
     template <class Key, class Value, class KeyOf, class Compare, class Allocator>
     __red_black_tree<Key, Value, KeyOf, Compare, Allocator>::~__red_black_tree() {
         if (header_.left_ != 0) {
             destroy(header_.left_);
         }
     }
+#endif
 
     template <class Key, class Value, class KeyOf, class Compare, class Allocator>
     void __red_black_tree<Key, Value, KeyOf, Compare, Allocator>::clear() {
@@ -527,10 +576,12 @@ namespace std {
                 ok = false;
             }
             if (ok) {
-                if (hint.node_->left_ == 0) {
-                    return iterator(insert_node_at(hint.node_, true, hint == begin(), v));
+                node_base *h = hint.node_;
+                node_base *p = prev.node_;
+                if (h->left_ == 0) {
+                    return iterator(insert_node_at(h, true, h == leftmost_, v));
                 }
-                return iterator(insert_node_at(prev.node_, false, false, v));
+                return iterator(insert_node_at(p, false, false, v));
             }
         } else if (KeyOf::less(static_cast<Compare &>(*this), *hint, KeyOf::get(v))) {
             iterator next = hint;

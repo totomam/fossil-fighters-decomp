@@ -165,12 +165,17 @@ struct DinoBattleAdjustDefs {
     int advantageArrowX1;   // 0x188: and at the second
     int advantageArrowY1;   // 0x18C
     u8 abilityMenuWrap; // 0x190: the ability menu's cursor wraps around
-    u8 unk191[0x198 - 0x191];
+    u8 unk191;
+    u8 unk192;          // 0x192: (with unk170) the 3D view shows the game-set effect
+    u8 unk193[0x198 - 0x193];
     fx32 rankScaleHigh;     // 0x198
     fx32 rankScaleLow;      // 0x19C
-    u8 unk1A0[0x1AC - 0x1A0];
+    MPoint damagePos;   // 0x1A0: where a hit's mark shows
+    u8 unk1A8[0x1AC - 0x1A8];
     u32 kpUpDownPoints; // 0x1AC: offset of the KP up/down numbers' positions (MPoint), by side
-    u32 unk1B0;
+    u8 unk1B0;          // 0x1B0: team attacks (attack kind 3) take the team-attack path
+    u8 cpuActs;         // 0x1B1: the computer side picks moves (else it just ends its turns)
+    u8 unk1B2[2];
     u32 wirelessUnk1B4;     // 0x1B4: the wireless battle's settings
     u32 wirelessUnk1B8;     // 0x1B8
     u32 wirelessUnk1BC;     // 0x1BC
@@ -196,7 +201,12 @@ struct DinoExcavateLevel {
     u32 unk8;           // 0x08
     MFx32 unkC;         // 0x0C
     MFx32 unk10;        // 0x10
-    u8 unk14[0x2C - 0x14];
+    fx32 tier1Chance;   // 0x14: a stored rock revived over time is in the first tier when the roll is at most this
+    fx32 tier1Max;      // 0x18: and its score is between these
+    fx32 tier1Min;      // 0x1C
+    fx32 tier2Chance;   // 0x20: (added to the first)
+    fx32 tier2Max;      // 0x24
+    fx32 tier2Min;      // 0x28
 };
 
 // The battles the title screen's demo picks from, by how far the save has got: lists of battle ids.
@@ -209,18 +219,44 @@ struct DinoDemoBattles {
     u32 midOffset;      // 0x14
     u32 unk18;          // 0x18: the demo battles watched before the demo stops
 };
+struct DinoExcavateBonus {
+    u32 value;
+    u32 weight;
+};
+
 struct DinoExcavateDefs {
+    const DinoExcavateBonus *GetBonuses() const { return (const DinoExcavateBonus *)((const u8 *)this + bonusOffset); }
+    const int *GetRockKindWeights() const { return (const int *)((const u8 *)this + rockKindWeights); }
+    const u32 *GetRockSet1() const { return (const u32 *)((const u8 *)this + rockSet1); }
+    const u32 *GetRockSet2() const { return (const u32 *)((const u8 *)this + rockSet2); }
     // The rock area's size.
     int GetRockAreaWidthA4() const { return rockAreaAC - rockAreaA4; }
     int GetRockAreaWidthA0() const { return rockAreaA8 - rockAreaA0; }
 
-    u8 unk00[0x5C];
+    u8 unk00[0xC];
+    fx32 radarRange;    // 0x0C: how far the radar reaches
+    fx32 unk10;         // 0x10: distances the radar compares squared
+    fx32 unk14;         // 0x14
+    fx32 unk18;         // 0x18
+    u16 unk1C;          // 0x1C
+    u16 unk1E;          // 0x1E
+    int superRockChance;    // 0x20: percent of rocks that are super rocks (license 2)
+    u32 emptyChance;    // 0x24: a dig spot stays empty when MRandom::Next() is at most this
+    u8 unk28[0x30 - 0x28];
+    u32 rockKindWeights;    // 0x30: offset of the weights of the three rock kinds
+    u8 unk34[0x40 - 0x34];
+    u32 rockSet1Count;  // 0x40: the rocks of kind 1
+    u32 rockSet1;       // 0x44: (u32 each)
+    u32 rockSet2Count;  // 0x48: the rocks of kind 2
+    u32 rockSet2;       // 0x4C
+    u8 unk50[0x5C - 0x50];
     u32 manpus;         // 0x5C: offset of the offsets of the manpu (emotion bubble) entries
     u8 unk60[4];
     u32 picts;          // 0x64: offset of the offsets of the event picture entries
     u32 levelCount;     // 0x68
     u32 levelOffset;    // 0x6C: DinoExcavateLevel entries
-    u8 unk70[0x78 - 0x70];
+    u32 bonusCount;     // 0x70: score bonuses for a perfect revival
+    u32 bonusOffset;    // 0x74: (DinoExcavateBonus each)
     u32 offset78;       // 0x78
     u32 offset7C;       // 0x7C
     u32 offset80;       // 0x80
@@ -229,7 +265,7 @@ struct DinoExcavateDefs {
     u32 exchangeOffset; // 0x8C: the fossil ids an exchange can give (u32 each)
     u32 exchangeWait;   // 0x90: frames between wireless exchanges
     u32 exchangeRetryWait;  // 0x94: frames before a found partner is taken again
-    u8 unk98[0x9C - 0x98];
+    fx32 bonusChance;   // 0x98: a perfect revival gets a bonus when the roll is at most this
     u32 kasekiRockMap;  // 0x9C: the map the kaseki rocks are on
     u32 rockAreaA0;     // 0xA0: the area new field rocks are placed in
     u32 rockAreaA4;     // 0xA4
@@ -261,22 +297,117 @@ struct DinoMapMData {
     MFx32 townMapScale;     // 0x2C
     u8 unk30[4];
     s32 area;           // 0x34: the area the map is in (for the name panel)
+    u8 unk38[0x50 - 0x38];
+    const struct DinoMapDigArea *GetDigArea(u32 i) const {
+        return (const DinoMapDigArea *)((const u8 *)this + ((const u32 *)((const u8 *)this + digAreas))[i]);
+    }
+
+    u32 digAreaCount;   // 0x50
+    u32 digAreas;       // 0x54: offset of the offsets of the DinoMapDigArea entries
 };
-struct DinoMapData;
+// A map's dig area (in its M file): which cells are in it and the fossils its rocks hold.
+struct DinoMapDigArea {
+    const u32 *GetFossil(u32 i) const {
+        return (const u32 *)((const u8 *)this + ((const u32 *)((const u8 *)this + fossils))[i]);
+    }
+
+    u32 unk00;
+    u32 cellArea;       // 0x04: the cells with this area value belong to it
+    u32 flag;           // 0x08: the flag it needs (0 none)
+    u32 rockCount;      // 0x0C
+    u8 unk10[0x28 - 0x10];
+    u32 fossilCount;    // 0x28
+    u32 fossils;        // 0x2C: offset of the offsets of {u32 id, int weight}
+};
+// A map's cells (its E file): each cell's dig area.
+struct DinoMapData {
+    u8 GetCell(u32 i) const {
+        const u8 *p = (const u8 *)this + cells;
+        return p[i];
+    }
+
+    u32 unk00;
+    u32 width;          // 0x04: cells per row
+    u32 unk08;
+    u32 cellCount;      // 0x0C
+    u32 cells;          // 0x10: offset of the cells' u8 area values
+};
 // A battle's settings.
+// A battle side's creature.
+struct DinoBattleCreatureData {
+    u32 id;             // 0x00
+    s32 level;          // 0x04: 1-12
+    u32 unk08;          // 0x08
+};
+// One side of a battle (the counts are of the u32s at the offsets after them).
+struct DinoBattleSideData {
+    const DinoBattleCreatureData *GetCreatures() const {
+        return (const DinoBattleCreatureData *)((const u8 *)this + creatureOffset);
+    }
+    const DinoBattleCreatureData &GetCreature(u32 i) const { return GetCreatures()[i]; }
+    const u32 *GetUnk14() const { return (const u32 *)((const u8 *)this + unk14); }
+    const u32 *GetUnk1C() const { return (const u32 *)((const u8 *)this + unk1C); }
+    const u32 *GetUnk24() const { return (const u32 *)((const u8 *)this + unk24); }
+    const u32 *GetUnk2C() const { return (const u32 *)((const u8 *)this + unk2C); }
+
+    u32 creatureCount;  // 0x00
+    u32 creatureOffset; // 0x04
+    u32 nameText;       // 0x08: 0 for the player's own name
+    u32 unk0C;          // 0x0C
+    u32 unk10;          // 0x10
+    u32 unk14;          // 0x14
+    u32 unk18;          // 0x18
+    u32 unk1C;          // 0x1C
+    u32 unk20;          // 0x20
+    u32 unk24;          // 0x24
+    u32 unk28;          // 0x28
+    u32 unk2C;          // 0x2C
+    u32 unk30;          // 0x30
+    u8 unk34;           // 0x34
+};
+// A rock a battle can give, and its weight.
+struct DinoBattleRock {
+    u32 weight;         // 0x00: out of 100
+    u32 id;             // 0x04
+};
 struct DinoBattleData {
+    const DinoBattleRock *GetRocks() const { return (const DinoBattleRock *)((const u8 *)this + rockOffset); }
+    const DinoBattleRock &GetRock(u32 i) const { return GetRocks()[i]; }
     // The creatures the rule names.
     const u32 *GetUnk40() const { return (const u32 *)((const u8 *)this + unk40); }
     u32 GetUnk44() const { return unk44; }
+    const DinoBattleSideData *GetPlayer() const {
+        return playerOffset == 0 ? NULL : (const DinoBattleSideData *)((const u8 *)this + playerOffset);
+    }
+    const DinoBattleSideData *GetEnemy() const {
+        return enemyOffset == 0 ? NULL : (const DinoBattleSideData *)((const u8 *)this + enemyOffset);
+    }
 
-    u8 unk00[0x1C];
+    u32 unk00;
+    u32 playerOffset;   // 0x04: 0 for the player's team
+    u32 enemyOffset;    // 0x08
+    u32 unk0C;          // 0x0C
+    u32 scene;          // 0x10
+    u8 unk14;           // 0x14
+    u8 unk15;           // 0x15
+    u8 unk16;           // 0x16
+    u32 unk18;          // 0x18
     u32 unk1C;          // 0x1C: a talk text
     u32 unk20;          // 0x20: a talk text
-    u8 unk24[0x3C - 0x24];
+    u32 tutorialId;     // 0x24
+    u32 liveName;       // 0x28
+    u32 unk2C;          // 0x2C
+    u32 unk30;          // 0x30
+    u32 rockCount;      // 0x34: the rocks the battle can give instead
+    u32 rockOffset;     // 0x38: DinoBattleRock[rockCount]
     u32 unk3C;          // 0x3C: 1-3
     u32 unk40;          // 0x40: offset of unk3C creature ids
     u32 unk44;          // 0x44: 1-5, or 0 for none
     u32 unk48;          // 0x48: 1-3
+    u32 unk4C;          // 0x4C
+    u32 unk50;          // 0x50
+    s32 unk54;          // 0x54: a percentage, or -1
+    u8 unk58;           // 0x58
 };
 // A shop's stock: entries always sold, then entries picked from at random.
 struct DinoShopData {
@@ -287,7 +418,11 @@ struct DinoShopData {
     u32 randomOffset;   // 0x10: DinoEntrySource[randomCount]
 };
 struct DinoDanceData;
-struct DinoCharaData;
+// A field character's data file (only what the radar reads so far).
+struct DinoCharaData {
+    u8 unk00[0x28];
+    u32 unk28;          // 0x28: 0: the radar marks the character red
+};
 struct DinoMessageData;
 struct DinoEpisodeData;
 // The key items' definitions.
@@ -370,7 +505,16 @@ struct DinoSenryuDefs {
     u32 unk00;
     u32 count;          // 0x04
 };
-struct DinoBattleAttackType;
+// The attack types: by attack kind and number, the hits of each (s8 each, 0 for none).
+struct DinoBattleAttackType {
+    u32 unk00;
+    u32 unk04;
+    u32 hits;           // 0x08: offset of the hit table
+    s8 GetHit(int i) const {
+        const s8 *p = (const s8 *)this;
+        return p[hits + i];
+    }
+};
 
 // A file holding one number: how many of something there are.
 struct DinoMaxId {
