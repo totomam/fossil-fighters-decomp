@@ -9,7 +9,7 @@
 | Target | Fossil Fighters (USA), `YKHE`, SHA-1 `8148a65040b5085337b76e6051601da1b1fc28ef` |
 | Functions | 11,777 found across ARM9 main, ITCM and 8 overlays |
 | Linked from our C | 936 functions, 74,032 of 1,414,368 code bytes (5.2%), in the 117 of 401 source files marked `complete` in `delinks.txt`: the `complete` files are linked from the object our C compiles to and are checked byte-for-byte |
-| Matching in partial files | At least 10,114 functions in the other 284 files compile to the game's bytes (objdiff), but those files still link the original bytes until the whole file matches (151 `NONMATCHING` markers remain in 94 files; some matching bodies are `asm` fallbacks). The 10,114 was counted before the December 2026 upstream sync and needs a build with the ROM to recount. Includes the `M` engine library, much of the NitroSDK, NitroSystem, MSL and MW runtime, and large parts of the game |
+| Matching in partial files | 10,114 functions in the partial files compile to the game's bytes (objdiff), but those files still link the original bytes until the whole file matches (151 `NONMATCHING` markers remain in 94 files; some matching bodies are `asm` fallbacks). The 10,114 was counted before the December 2026 upstream sync and needs a build with the ROM to recount. Includes the `M` engine library, much of the NitroSDK, NitroSystem, MSL and MW runtime, and large parts of the game |
 | Named | 10,961 functions, incl. the NitroSDK/NitroSystem/MSL functions found by `tools/sdk_names` and the destructors and virtuals named from the RTTI |
 | Compiler | Metrowerks CodeWarrior for ARM 2.0 (`mwccarm`), NitroSDK 4.0 |
 
